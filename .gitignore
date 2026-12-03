@@ -1,0 +1,9 @@
+autoplay-tester/node_modules/
+autoplay-tester/runs/
+autoplay-tester/chrome-test-profile/
+autoplay-tester/.env
+*.mp4
+*.webm
+_tmp_*
+.DS_Store
+Thumbs.db

@@ -1,0 +1,14 @@
+{
+  "name": "kkl-auto",
+  "version": "2.0.0",
+  "private": true,
+  "type": "module",
+  "description": "KKL Auto - Local Playwright + Gemini Vision + FFmpeg Control Panel for Game Review",
+  "scripts": {
+    "start": "node server.mjs",
+    "test:game": "node autoplay_test.mjs"
+  },
+  "dependencies": {
+    "playwright-core": "^1.50.0"
+  }
+}

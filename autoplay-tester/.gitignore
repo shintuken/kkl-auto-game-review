@@ -1,0 +1,7 @@
+node_modules/
+runs/
+chrome-test-profile/
+.env
+*.mp4
+*.webm
+_tmp_*

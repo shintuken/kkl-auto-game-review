@@ -1,0 +1,158 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>KKL Auto — Game Autoplay & Review Studio</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo">K</div>
+      <div>
+        <h1>KKL Auto</h1>
+        <span class="brand-sub">Game Autoplay &amp; Review Studio</span>
+      </div>
+    </div>
+    <div class="topbar-badges">
+      <span id="rpmPill" class="pill pill-green">Free Tier Safe: 13 RPM</span>
+      <span id="statusPill" class="pill pill-muted">Sẵn sàng</span>
+    </div>
+  </header>
+
+  <main class="layout">
+    <!-- Cột trái: Cấu hình & Thứ tự ưu tiên -->
+    <section class="panel left-panel">
+      <div class="presets">
+        <button type="button" class="preset-btn active" data-preset="newbie5">Tân Thủ Lv1 (5p)</button>
+        <button type="button" class="preset-btn" data-preset="event3">Event &amp; Shop (3p)</button>
+      </div>
+
+      <div class="form-group">
+        <label for="gameSelect">Chọn Game</label>
+        <div class="game-picker-row">
+          <select id="gameSelect"></select>
+          <button id="btnToggleAddGame" type="button" class="btn-mini">+ Thêm game</button>
+          <button id="btnDeleteGame" type="button" class="btn-mini" title="Xóa game đang chọn">🗑</button>
+        </div>
+      </div>
+
+      <div id="addGameBox" class="add-game-box hidden">
+        <input id="newGameName" type="text" placeholder="Tên game (VD: Kiếm Vũ Phong Vân)" />
+        <input id="newGameUrl" type="text" placeholder="URL game (https://...)" />
+        <div class="add-game-actions">
+          <button id="btnSaveNewGame" type="button" class="btn-mini btn-save-game">Lưu game</button>
+          <button id="btnCancelNewGame" type="button" class="btn-mini">Hủy</button>
+        </div>
+      </div>
+
+      <div class="form-group">
+        <label for="gameUrl">URL Game</label>
+        <input id="gameUrl" type="text" placeholder="https://play.choingay.vn/2100" />
+      </div>
+
+      <div class="form-row">
+        <div class="form-group">
+          <label for="durationMin">Thời lượng (phút)</label>
+          <input id="durationMin" type="number" min="1" max="60" value="5" />
+        </div>
+        <div class="form-group">
+          <label for="maxRpm">Max RPM</label>
+          <input id="maxRpm" type="number" min="0" max="120" value="13" />
+        </div>
+      </div>
+
+      <label class="checkbox-inline">
+        <input id="skipLoginWait" type="checkbox" />
+        <span>Tự chạy luôn sau 3.5s (nếu đã đăng nhập sẵn trong profile)</span>
+      </label>
+
+      <div class="section-head">
+        <span>THỨ TỰ ƯU TIÊN (Tick &amp; Kéo thả)</span>
+        <small>Lớp NPC hướng dẫn luôn ưu tiên #0</small>
+      </div>
+
+      <div id="moduleList" class="module-list"></div>
+
+      <div id="loginBanner" class="login-banner hidden">
+        <span>Trình duyệt game đã mở. Hãy đăng nhập (nếu cần) tới màn hình <strong>Bắt đầu game</strong> rồi bấm nút dưới:</span>
+        <button id="btnConfirmReady" type="button" class="btn btn-cyan">▶ BẮT ĐẦU AUTO-PLAY</button>
+      </div>
+
+      <div class="actions">
+        <button id="btnStart" type="button" class="btn btn-green">▶ MỞ GAME</button>
+        <button id="btnPause" type="button" class="btn btn-amber" disabled>⏸ TẠM DỪNG</button>
+        <button id="btnStop" type="button" class="btn btn-red" disabled>⏹ DỪNG</button>
+      </div>
+    </section>
+
+    <!-- Cột phải: Theo dõi trực tiếp -->
+    <section class="panel right-panel">
+      <div class="kpi-grid">
+        <div class="kpi-card">
+          <span class="kpi-label">Trạng thái</span>
+          <strong id="kpiState" class="kpi-val accent-cyan">Chờ khởi chạy</strong>
+        </div>
+        <div class="kpi-card">
+          <span class="kpi-label">Thời gian</span>
+          <strong id="kpiTime" class="kpi-val">00:00 / 05:00</strong>
+        </div>
+        <div class="kpi-card">
+          <span class="kpi-label">Cấp độ</span>
+          <strong id="kpiLevel" class="kpi-val">Lv.-</strong>
+        </div>
+        <div class="kpi-card">
+          <span class="kpi-label">RPM &amp; Token</span>
+          <strong id="kpiRpmTok" class="kpi-val">0/13 | 0 Tok</strong>
+        </div>
+      </div>
+
+      <div class="monitor-grid">
+        <div class="preview-box">
+          <div class="preview-stage">
+            <img id="previewImg" alt="Live Game Preview" class="hidden" />
+            <div id="previewEmpty" class="preview-empty">Chưa có khung hình<br/><small>Bấm "Mở game" để bắt đầu</small></div>
+            <div id="clickMarker" class="click-marker hidden"></div>
+          </div>
+          <div id="clickCoordLabel" class="click-coord">Tọa độ click: -</div>
+        </div>
+
+        <div class="feed-col">
+          <div class="log-box">
+            <div class="box-title">Nhật ký AI</div>
+            <div id="logList" class="log-list">
+              <div class="empty-note">Chưa có thao tác nào.</div>
+            </div>
+          </div>
+
+          <div class="uncertain-box">
+            <div class="box-title amber">Điểm AI phân vân (<span id="uncertainCount">0</span>)</div>
+            <div id="uncertainList" class="uncertain-list">
+              <div class="empty-note">Không có cảnh báo.</div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="toolbar">
+        <button id="btnOpenVideo" type="button" class="btn-tool" disabled>Mở Video MP4</button>
+        <button id="btnOpenReport" type="button" class="btn-tool" disabled>Xem Report</button>
+        <button id="btnOpenFolder" type="button" class="btn-tool" disabled>Mở Thư Mục Run</button>
+      </div>
+    </section>
+  </main>
+
+  <div id="reportModal" class="modal hidden">
+    <div class="modal-card">
+      <div class="modal-head">
+        <strong>Báo cáo chạy KKL Auto</strong>
+        <button id="btnCloseModal" type="button" class="btn-mini">✕</button>
+      </div>
+      <pre id="reportContent" class="report-pre"></pre>
+    </div>
+  </div>
+
+  <script src="/app.js"></script>
+</body>
+</html>
