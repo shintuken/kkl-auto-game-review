@@ -1,19 +1,25 @@
 import { VIEWPORT } from './config.mjs';
 
 let cachedFlashModels = null;
+const retiredModels = new Set(['gemini-2.5-flash', 'gemini-2.5-flash-lite']);
+const rateLimitedUntil = new Map();
 
 export async function getFlashModelCandidates(apiKey, preferredModel) {
-  if (cachedFlashModels) return cachedFlashModels;
+  const now = Date.now();
+  const isAvailable = (m) => m && !retiredModels.has(m) && (rateLimitedUntil.get(m) || 0) <= now;
+  if (cachedFlashModels) return cachedFlashModels.filter(isAvailable);
+
   const preferredOrder = [
+    preferredModel,
     'gemini-3.5-flash-lite',
+    'gemini-3.1-flash-lite',
+    'gemini-3.1-flash-lite-preview',
     'gemini-flash-lite-latest',
-    'gemini-2.5-flash-lite',
-    'gemini-2.5-flash',
     'gemini-3.5-flash',
     'gemini-3.6-flash',
     'gemini-3.8-flash',
-    preferredModel,
-  ].filter(Boolean);
+    'gemini-flash-latest',
+  ].filter(isAvailable);
 
   try {
     const res = await fetch(
@@ -27,13 +33,14 @@ export async function getFlashModelCandidates(apiKey, preferredModel) {
         (m) =>
           (m.supportedGenerationMethods || []).includes('generateContent') &&
           /flash/i.test(m.name) &&
-          !/image|tts|audio|live|thinking|omni/i.test(m.name)
+          !/image|tts|audio|live|thinking|omni|2\.5/i.test(m.name)
       )
-      .map((m) => m.name.replace(/^models\//, ''));
+      .map((m) => m.name.replace(/^models\//, ''))
+      .filter((m) => !retiredModels.has(m));
     const prioritized = preferredOrder.filter((m) => apiModels.includes(m));
     const remaining = apiModels.filter((m) => !prioritized.includes(m) && !/preview/i.test(m));
     cachedFlashModels = [...new Set([...prioritized, ...remaining, ...apiModels])];
-    return cachedFlashModels;
+    return cachedFlashModels.filter(isAvailable);
   } catch {
     return [...new Set(preferredOrder)];
   }
@@ -185,9 +192,15 @@ export async function askGeminiNextAction({
   };
 
   const candidates = await getFlashModelCandidates(apiKey, modelRef.current);
-  const tryOrder = [...new Set([modelRef.current, ...candidates])].slice(0, 5);
+  const now = Date.now();
+  const tryOrder = [...new Set([modelRef.current, ...candidates])]
+    .filter((m) => m && !retiredModels.has(m) && (rateLimitedUntil.get(m) || 0) <= now)
+    .slice(0, 8);
 
-  let lastErr = '';
+  const errSummary = [];
+  if (tryOrder.length === 0) {
+    throw new Error('Tat ca model Flash deu dang tam nghi 10p do cham gioi han 429 (RPD/RPM).');
+  }
   for (const modelName of tryOrder) {
     const url = `https://generativelanguage.googleapis.com/v1beta/models/${modelName}:generateContent`;
     try {
@@ -202,7 +215,7 @@ export async function askGeminiNextAction({
       });
 
       if (res.ok) {
-        if (modelName !== modelRef.current) {
+        if (modelName !== modelRef.current && /lite/i.test(modelName)) {
           modelRef.current = modelName;
         }
         const data = await res.json();
@@ -219,20 +232,26 @@ export async function askGeminiNextAction({
         };
       }
 
-      lastErr = `Gemini API ${res.status} (${modelName}): ${(await res.text()).slice(0, 220)}`;
+      if (res.status === 404) {
+        retiredModels.add(modelName);
+      } else if (res.status === 429) {
+        rateLimitedUntil.set(modelName, Date.now() + 600000);
+      }
+      await res.text().catch(() => '');
+      errSummary.push(`${modelName}:${res.status}`);
       if (res.status === 404 || res.status === 429 || res.status === 503) {
-        await new Promise((r) => setTimeout(r, 400));
+        await new Promise((r) => setTimeout(r, 350));
         continue;
       }
-      throw new Error(lastErr);
+      throw new Error(`Gemini API ${res.status} (${modelName})`);
     } catch (err) {
       if (err.name === 'TimeoutError' || err.name === 'AbortError') {
-        lastErr = `Timeout 12s (${modelName})`;
+        errSummary.push(`${modelName}:timeout`);
         continue;
       }
       throw err;
     }
   }
 
-  throw new Error(lastErr || 'Tat ca model Flash deu dang ban.');
+  throw new Error(`Tat ca model Flash deu loi: ${errSummary.join(' | ')}`);
 }
