@@ -1,6 +1,6 @@
 import fs from 'node:fs';
-import path from 'node:path';
 import { execFileSync } from 'node:child_process';
+import { getGraySize, getVisionSize } from './config.mjs';
 
 export function findFfmpeg() {
   const wingetPath =
@@ -9,7 +9,17 @@ export function findFfmpeg() {
   return 'ffmpeg';
 }
 
-export function prepareFrameForVision(jpgBuffer, tmpApiJpgPath) {
+function detectImageCodec(buf) {
+  if (buf && buf.length >= 4 && buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47) {
+    return 'png';
+  }
+  return 'mjpeg';
+}
+
+export function prepareFrameForVision(imgBuffer, tmpApiJpgPath, orientation = 'portrait') {
+  const vSize = getVisionSize(orientation);
+  const gSize = getGraySize(orientation);
+  const inCodec = detectImageCodec(imgBuffer);
   try {
     const grayBuf = execFileSync(
       findFfmpeg(),
@@ -20,11 +30,11 @@ export function prepareFrameForVision(jpgBuffer, tmpApiJpgPath) {
         '-f',
         'image2pipe',
         '-vcodec',
-        'mjpeg',
+        inCodec,
         '-i',
         'pipe:0',
         '-filter_complex',
-        '[0:v]split=2[a][b];[a]scale=504:768[out1];[b]scale=32:48,format=gray[out2]',
+        `[0:v]split=2[a][b];[a]scale=${vSize.width}:${vSize.height}[out1];[b]scale=${gSize.width}:${gSize.height},format=gray[out2]`,
         '-map',
         '[out1]',
         '-q:v',
@@ -36,18 +46,19 @@ export function prepareFrameForVision(jpgBuffer, tmpApiJpgPath) {
         'rawvideo',
         'pipe:1',
       ],
-      { input: jpgBuffer }
+      { input: imgBuffer }
     );
     const resizedBuf = fs.readFileSync(tmpApiJpgPath);
     return { apiBase64: resizedBuf.toString('base64'), grayBuf };
   } catch {
-    return { apiBase64: jpgBuffer.toString('base64'), grayBuf: null };
+    return { apiBase64: imgBuffer.toString('base64'), grayBuf: null };
   }
 }
 
-export async function captureGrayOnly(page) {
+export function computeGrayFromBuffer(imgBuffer, orientation = 'portrait') {
+  const gSize = getGraySize(orientation);
+  const inCodec = detectImageCodec(imgBuffer);
   try {
-    const buf = await page.screenshot({ type: 'jpeg', quality: 50 });
     return execFileSync(
       findFfmpeg(),
       [
@@ -57,30 +68,41 @@ export async function captureGrayOnly(page) {
         '-f',
         'image2pipe',
         '-vcodec',
-        'mjpeg',
+        inCodec,
         '-i',
         'pipe:0',
         '-vf',
-        'scale=32:48,format=gray',
+        `scale=${gSize.width}:${gSize.height},format=gray`,
         '-f',
         'rawvideo',
         'pipe:1',
       ],
-      { input: buf }
+      { input: imgBuffer }
     );
   } catch {
     return null;
   }
 }
 
-export function computeGameAreaMae(prevGray, currGray) {
-  if (!prevGray || !currGray || prevGray.length !== 1536 || currGray.length !== 1536) return null;
+export async function captureGrayOnly(page, orientation = 'portrait') {
+  try {
+    const buf = await page.screenshot({ type: 'jpeg', quality: 50 });
+    return computeGrayFromBuffer(buf, orientation);
+  } catch {
+    return null;
+  }
+}
+
+export function computeGameAreaMae(prevGray, currGray, orientation = 'portrait', skipTopRows = true) {
+  const gSize = getGraySize(orientation);
+  const expectedLen = gSize.width * gSize.height;
+  if (!prevGray || !currGray || prevGray.length !== expectedLen || currGray.length !== expectedLen) return null;
   let sum = 0;
-  const start = 96; // Bo qua 3 dong dau (thanh cong game phia tren)
-  for (let i = start; i < 1536; i += 1) {
+  const start = skipTopRows ? gSize.skipRows * gSize.width : 0;
+  for (let i = start; i < expectedLen; i += 1) {
     sum += Math.abs(currGray[i] - prevGray[i]);
   }
-  return sum / (1536 - start);
+  return sum / (expectedLen - start);
 }
 
 export function convertWebmToMp4(srcWebm, destMp4) {

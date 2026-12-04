@@ -7,27 +7,85 @@ export const RUNS_DIR = path.join(ROOT_DIR, 'runs');
 export const GAMES_FILE = path.join(ROOT_DIR, 'games.json');
 export const VIEWPORT = { width: 600, height: 914 };
 
+export function getViewport(orientation = 'portrait') {
+  return orientation === 'landscape' ? { width: 1280, height: 720 } : { width: 600, height: 914 };
+}
+
+export function getVisionSize(orientation = 'portrait') {
+  // Ca 2 kich thuoc deu <= 768px de giu 1 o anh Gemini = 258 tokens
+  return orientation === 'landscape' ? { width: 768, height: 432 } : { width: 504, height: 768 };
+}
+
+export function getGraySize(orientation = 'portrait') {
+  return orientation === 'landscape'
+    ? { width: 48, height: 27, skipRows: 2 }
+    : { width: 32, height: 48, skipRows: 3 };
+}
+
 export const DEFAULT_GAMES = [
-  { id: 'than-ma-tu-tien', name: 'Thần Ma Tu Tiên', url: 'https://play.choingay.vn/2100' },
-  { id: 'kiem-vu-phong-van', name: 'Kiếm Vũ Phong Vân', url: 'https://play.choingay.vn/1046' },
+  {
+    id: 'than-ma-tu-tien',
+    name: 'Thần Ma Tu Tiên',
+    platform: 'web',
+    url: 'https://play.choingay.vn/2100',
+    adbDevice: '',
+    packageName: '',
+    orientation: 'portrait',
+    language: 'vi',
+    allowDrag: false,
+    aiNotes: '',
+    giftcodeGuide: '',
+  },
+  {
+    id: 'kiem-vu-phong-van',
+    name: 'Kiếm Vũ Phong Vân',
+    platform: 'web',
+    url: 'https://play.choingay.vn/1046',
+    adbDevice: '',
+    packageName: '',
+    orientation: 'portrait',
+    language: 'vi',
+    allowDrag: false,
+    aiNotes: '',
+    giftcodeGuide: '',
+  },
 ];
+
+export function normalizeGame(g) {
+  return {
+    id: g.id || `game-${Date.now()}`,
+    name: String(g.name || 'Game').trim(),
+    platform: g.platform === 'mumu' ? 'mumu' : 'web',
+    url: String(g.url || '').trim(),
+    adbDevice: String(g.adbDevice || '').trim(),
+    packageName: String(g.packageName || '').trim(),
+    orientation: g.orientation === 'landscape' ? 'landscape' : 'portrait',
+    language: ['vi', 'zh', 'en'].includes(g.language) ? g.language : 'vi',
+    allowDrag: Boolean(g.allowDrag),
+    aiNotes: String(g.aiNotes || '').trim(),
+    giftcodeGuide: String(g.giftcodeGuide || '').trim(),
+  };
+}
 
 export function loadGames() {
   try {
     if (!fs.existsSync(GAMES_FILE)) {
       fs.writeFileSync(GAMES_FILE, JSON.stringify(DEFAULT_GAMES, null, 2), 'utf8');
-      return [...DEFAULT_GAMES];
+      return DEFAULT_GAMES.map(normalizeGame);
     }
     const parsed = JSON.parse(fs.readFileSync(GAMES_FILE, 'utf8'));
-    return Array.isArray(parsed) && parsed.length > 0 ? parsed : [...DEFAULT_GAMES];
+    return Array.isArray(parsed) && parsed.length > 0
+      ? parsed.map(normalizeGame)
+      : DEFAULT_GAMES.map(normalizeGame);
   } catch {
-    return [...DEFAULT_GAMES];
+    return DEFAULT_GAMES.map(normalizeGame);
   }
 }
 
 export function saveGames(games) {
-  fs.writeFileSync(GAMES_FILE, JSON.stringify(games, null, 2), 'utf8');
-  return games;
+  const normalized = (games || []).map(normalizeGame);
+  fs.writeFileSync(GAMES_FILE, JSON.stringify(normalized, null, 2), 'utf8');
+  return normalized;
 }
 
 export function loadEnvFile(filePath = path.join(ROOT_DIR, '.env')) {
@@ -49,16 +107,68 @@ export function loadEnvFile(filePath = path.join(ROOT_DIR, '.env')) {
 
 loadEnvFile();
 
+const PLACEHOLDER_KEY_RE = /^(DAN_KEY|THAY_|DEMO_|YOUR_|KEY_GEMINI|KEY_OPENAI|sk-demo|AIzaSyDemo|xxxx)/i;
+
+function parseKeyList(...rawValues) {
+  const seen = new Set();
+  const out = [];
+  for (const raw of rawValues) {
+    if (!raw) continue;
+    for (const part of String(raw).split(/[\s,;]+/)) {
+      const k = part.trim();
+      if (k && !PLACEHOLDER_KEY_RE.test(k) && !seen.has(k)) {
+        seen.add(k);
+        out.push(k);
+      }
+    }
+  }
+  return out;
+}
+
 export function getEnvConfig() {
+  const geminiApiKeys = parseKeyList(
+    process.env.GEMINI_API_KEY,
+    process.env.GEMINI_API_KEY_1,
+    process.env.GEMINI_API_KEY_2,
+    process.env.GEMINI_API_KEY_3,
+    process.env.GEMINI_API_KEY_4,
+    process.env.GEMINI_API_KEY_5,
+    process.env.GEMINI_API_KEYS
+  );
+  const openaiApiKeys = parseKeyList(
+    process.env.OPENAI_API_KEY,
+    process.env.OPENAI_API_KEY_1,
+    process.env.OPENAI_API_KEY_2,
+    process.env.OPENAI_API_KEY_3,
+    process.env.OPENAI_API_KEY_4,
+    process.env.OPENAI_API_KEY_5,
+    process.env.OPENAI_API_KEYS
+  );
+  const strategyRaw = String(process.env.VISION_STRATEGY || '').trim();
+  const defaultStrategy =
+    geminiApiKeys.length > 0 && openaiApiKeys.length > 0
+      ? 'auto_fallback'
+      : openaiApiKeys.length > 0 && geminiApiKeys.length === 0
+      ? 'openai_only'
+      : 'gemini_only';
+
   return {
-    apiKey: process.env.GEMINI_API_KEY || '',
+    apiKey: geminiApiKeys[0] || '',
+    geminiApiKeys,
+    openaiApiKey: openaiApiKeys[0] || '',
+    openaiApiKeys,
+    openaiModel: process.env.OPENAI_MODEL || 'gpt-4.1-mini',
+    visionStrategy: ['gemini_only', 'openai_only', 'auto_fallback', 'round_robin'].includes(strategyRaw)
+      ? strategyRaw
+      : defaultStrategy,
     model: process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite',
     gameUrl: process.env.GAME_URL || 'https://play.choingay.vn/2100',
     durationMinutes: Math.max(1, Math.round(Number(process.env.DURATION_SECONDS || 300) / 60)),
     targetLevel: Number(process.env.TARGET_LEVEL || 0),
-    stepIntervalMs: Number(process.env.STEP_INTERVAL_MS || 2200),
-    maxRpm: Number(process.env.MAX_RPM || 13),
+    stepIntervalMs: Number(process.env.STEP_INTERVAL_MS || 1200),
+    maxRpm: Number(process.env.MAX_RPM || (geminiApiKeys.length > 1 ? 24 : 15)),
     browserChannel: process.env.BROWSER_CHANNEL || 'chrome',
+    adbPath: process.env.ADB_PATH || '',
   };
 }
 
@@ -103,10 +213,10 @@ export const DEFAULT_MODULES = [
   {
     id: 'scout_shop',
     title: 'Khảo Sát Shop (IAA/IAP)',
-    subtitle: 'Dành cho Review: mở Shop, Thẻ tháng, QC ở cuối phiên để chụp ảnh',
+    subtitle: 'Dành cho Review: mở Shop, Thẻ tháng, QC để chụp ảnh',
     enabled: false,
     options: {
-      lastMinutesOnly: true,
+      lastMinutesOnly: false,
     },
   },
 ];

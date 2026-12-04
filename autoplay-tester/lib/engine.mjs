@@ -2,9 +2,34 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { EventEmitter } from 'node:events';
 import { chromium } from 'playwright-core';
-import { PROFILE_DIR, RUNS_DIR, VIEWPORT } from './config.mjs';
-import { captureGrayOnly, computeGameAreaMae, convertWebmToMp4, prepareFrameForVision } from './media.mjs';
-import { askGeminiNextAction } from './vision.mjs';
+import { PROFILE_DIR, RUNS_DIR, getViewport } from './config.mjs';
+import {
+  AdbVideoRecorder,
+  captureMuMuScreen,
+  clearInputMuMu,
+  connectMuMuAndListDevices,
+  findAdbExecutable,
+  isImeVisibleMuMu,
+  launchPackage,
+  pressBackMuMu,
+  sendEnterMuMu,
+  swipeMuMu,
+  tapMuMu,
+  typeTextMuMu,
+} from './adb.mjs';
+import {
+  captureGrayOnly,
+  computeGameAreaMae,
+  computeGrayFromBuffer,
+  convertWebmToMp4,
+  findFfmpeg,
+  prepareFrameForVision,
+} from './media.mjs';
+import {
+  askGeminiGiftcodeAction,
+  askGeminiGiftcodePostClaim,
+  askGeminiNextAction,
+} from './vision.mjs';
 
 function sleep(ms) {
   return new Promise((r) => setTimeout(r, ms));
@@ -33,6 +58,9 @@ export class KklAutoRunner extends EventEmitter {
       apiCalls: 0,
       skippedCalls: 0,
       modelUsed: '-',
+      platform: 'web',
+      orientation: 'portrait',
+      viewport: getViewport('portrait'),
       lastClick: null,
       latestFrame: null,
       mp4Path: null,
@@ -95,7 +123,7 @@ export class KklAutoRunner extends EventEmitter {
     }
   }
 
-  async smartWaitDuringCombat(page, totalWaitMs, baselineGray, runEndMs) {
+  async smartWaitDuringCombat(getGrayFn, totalWaitMs, baselineGray, runEndMs, orientation, skipTopRows) {
     const sliceMs = 1000;
     let waited = 0;
     while (waited < totalWaitMs && Date.now() < runEndMs && !this.stopRequested) {
@@ -105,8 +133,8 @@ export class KklAutoRunner extends EventEmitter {
       await sleep(stepWait);
       waited += stepWait;
       if (waited >= totalWaitMs || Date.now() >= runEndMs || this.stopRequested) break;
-      const currGray = await captureGrayOnly(page);
-      const mae = computeGameAreaMae(baselineGray, currGray);
+      const currGray = await getGrayFn();
+      const mae = computeGameAreaMae(baselineGray, currGray, orientation, skipTopRows);
       if (mae !== null && mae >= 14.0) {
         return true;
       }
@@ -121,9 +149,21 @@ export class KklAutoRunner extends EventEmitter {
 
     const {
       apiKey,
+      geminiApiKeys = apiKey ? [apiKey] : [],
+      openaiApiKeys = [],
+      openaiModel = 'gpt-4.1-mini',
+      visionStrategy = 'auto_fallback',
       model,
       gameName,
+      platform = 'web',
       gameUrl,
+      adbPath: customAdbPath = '',
+      adbDevice = '',
+      packageName = '',
+      orientation: initialOrientation = 'portrait',
+      language = 'vi',
+      allowDrag = false,
+      aiNotes = '',
       durationSeconds,
       targetLevel,
       stepIntervalMs,
@@ -133,7 +173,9 @@ export class KklAutoRunner extends EventEmitter {
       skipLoginWait,
     } = runConfig;
 
-    if (!apiKey) throw new Error('Chua co GEMINI_API_KEY trong file .env');
+    if (geminiApiKeys.length === 0 && openaiApiKeys.length === 0) {
+      throw new Error('Chua co GEMINI_API_KEY hoac OPENAI_API_KEY trong file .env');
+    }
 
     const runId = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
     const runDir = path.join(RUNS_DIR, runId);
@@ -142,6 +184,11 @@ export class KklAutoRunner extends EventEmitter {
     fs.mkdirSync(PROFILE_DIR, { recursive: true });
     fs.mkdirSync(shotsDir, { recursive: true });
     fs.mkdirSync(rawVideoDir, { recursive: true });
+
+    let orientation = initialOrientation;
+    let viewport = getViewport(orientation);
+    const isMuMu = platform === 'mumu';
+    const skipTopRows = !isMuMu;
 
     this.stopRequested = false;
     this.paused = false;
@@ -152,13 +199,16 @@ export class KklAutoRunner extends EventEmitter {
       elapsedSec: 0,
       durationSeconds,
       level: null,
-      currentState: 'Đang mở game',
+      currentState: isMuMu ? 'Đang kết nối MuMu (ADB)' : 'Đang mở game',
       rpmCurrent: 0,
       maxRpm,
       totalTokens: 0,
       apiCalls: 0,
       skippedCalls: 0,
       modelUsed: model,
+      platform,
+      orientation,
+      viewport,
       lastClick: null,
       latestFrame: null,
       mp4Path: null,
@@ -171,8 +221,16 @@ export class KklAutoRunner extends EventEmitter {
     this.status = 'waiting_login';
     this.emitSnapshot();
 
-    const modelRef = { current: model };
-    const tmpApiJpgPath = path.join(runDir, '_tmp_vision_504x768.jpg');
+    const modelRef = {
+      current: model,
+      geminiApiKeys,
+      openaiApiKeys,
+      openaiModel,
+      visionStrategy,
+      turnCounter: 0,
+    };
+    let lastModelUsed = model;
+    const tmpApiJpgPath = path.join(runDir, '_tmp_vision_resized.jpg');
     const fullLogs = [];
     const recentClicks = [];
     const apiCallTimestamps = [];
@@ -197,47 +255,105 @@ export class KklAutoRunner extends EventEmitter {
     let skippedCalls = 0;
     let startMs = Date.now();
 
+    let adbExec = '';
+    let targetDevice = '';
+    let adbRecorder = null;
+    let lastCapturedBuf = null;
+
     try {
-      this.context = await chromium.launchPersistentContext(PROFILE_DIR, {
-        channel: browserChannel || 'chrome',
-        headless: false,
-        viewport: VIEWPORT,
-        deviceScaleFactor: 1,
-        recordVideo: { dir: rawVideoDir, size: VIEWPORT },
-        args: ['--disable-blink-features=AutomationControlled'],
-      });
+      if (isMuMu) {
+        adbExec = findAdbExecutable(customAdbPath);
+        const devices = connectMuMuAndListDevices(adbExec).filter((d) => d.status === 'device');
+        if (devices.length === 0) {
+          throw new Error('Khong tim thay thiet bi MuMu nao qua ADB. Hay mo MuMu Player truoc roi bam Do MuMu.');
+        }
+        targetDevice =
+          adbDevice && devices.some((d) => d.id === adbDevice) ? adbDevice : devices[0].id;
+        if (packageName) {
+          try {
+            launchPackage(adbExec, targetDevice, packageName);
+            await sleep(2500);
+          } catch {}
+        }
+        const initialCap = captureMuMuScreen(adbExec, targetDevice);
+        lastCapturedBuf = initialCap.pngBuffer;
+        if (initialCap.dims) {
+          viewport = initialCap.dims;
+          orientation = viewport.width >= viewport.height ? 'landscape' : 'portrait';
+        }
+        const initPreview = prepareFrameForVision(initialCap.pngBuffer, tmpApiJpgPath, orientation);
+        this.emitSnapshot({
+          orientation,
+          viewport,
+          latestFrame: `data:image/jpeg;base64,${initPreview.apiBase64}`,
+          currentState: `Đã kết nối MuMu (${targetDevice})`,
+        });
+      } else {
+        this.context = await chromium.launchPersistentContext(PROFILE_DIR, {
+          channel: browserChannel || 'chrome',
+          headless: false,
+          viewport,
+          deviceScaleFactor: 1,
+          recordVideo: { dir: rawVideoDir, size: viewport },
+          args: ['--disable-blink-features=AutomationControlled'],
+        });
 
-      this.activePage = this.context.pages()[0] || (await this.context.newPage());
-      this.context.on('page', async (newPage) => {
-        try {
-          await newPage.waitForLoadState('domcontentloaded', { timeout: 15000 });
-        } catch {}
-        this.activePage = newPage;
-      });
+        this.activePage = this.context.pages()[0] || (await this.context.newPage());
+        this.context.on('page', async (newPage) => {
+          try {
+            await newPage.waitForLoadState('domcontentloaded', { timeout: 15000 });
+          } catch {}
+          this.activePage = newPage;
+        });
 
-      await this.activePage.goto(gameUrl, { waitUntil: 'domcontentloaded', timeout: 60000 });
+        await this.activePage.goto(gameUrl, { waitUntil: 'domcontentloaded', timeout: 60000 });
+      }
 
       if (!skipLoginWait) {
         await new Promise((resolve) => {
           this.readyPromiseResolve = resolve;
         });
       } else {
-        await sleep(3500);
+        await sleep(3000);
       }
 
       if (this.stopRequested) {
         stopReason = 'Dung truoc khi bat dau';
       } else {
-        const openPages = this.context.pages().filter((p) => !p.isClosed());
-        if (openPages.length > 0) {
-          this.activePage = openPages[openPages.length - 1];
-          await this.activePage.bringToFront().catch(() => {});
+        if (isMuMu) {
+          adbRecorder = new AdbVideoRecorder({
+            adbPath: adbExec,
+            deviceId: targetDevice,
+            rawVideoDir,
+            ffmpegPath: findFfmpeg(),
+          });
+          const recMode = adbRecorder.start();
+          this.emitSnapshot({ currentState: `Đang chạy MuMu (${recMode})` });
+        } else {
+          const openPages = this.context.pages().filter((p) => !p.isClosed());
+          if (openPages.length > 0) {
+            this.activePage = openPages[openPages.length - 1];
+            await this.activePage.bringToFront().catch(() => {});
+          }
+          this.emitSnapshot({ currentState: 'Đang chạy Auto-Play' });
         }
 
         this.status = 'running';
         startMs = Date.now();
         const runEndMs = startMs + durationSeconds * 1000;
-        this.emitSnapshot({ currentState: 'Đang chạy Auto-Play' });
+
+        const getGrayForWakeup = async () => {
+          if (isMuMu) {
+            try {
+              const cap = captureMuMuScreen(adbExec, targetDevice);
+              if (adbRecorder) adbRecorder.recordFallbackFrame(cap.pngBuffer);
+              return computeGrayFromBuffer(cap.pngBuffer, orientation);
+            } catch {
+              return null;
+            }
+          }
+          return captureGrayOnly(this.activePage, orientation);
+        };
 
         while (!this.stopRequested) {
           while (this.paused && !this.stopRequested) {
@@ -255,28 +371,42 @@ export class KklAutoRunner extends EventEmitter {
             break;
           }
 
-          const latestPages = this.context.pages().filter((p) => !p.isClosed());
-          if (latestPages.length > 0 && latestPages[latestPages.length - 1] !== this.activePage) {
-            this.activePage = latestPages[latestPages.length - 1];
-            await this.activePage.bringToFront().catch(() => {});
+          let frameBuf;
+          if (isMuMu) {
+            const cap = captureMuMuScreen(adbExec, targetDevice);
+            frameBuf = cap.pngBuffer;
+            lastCapturedBuf = frameBuf;
+            if (adbRecorder) adbRecorder.recordFallbackFrame(frameBuf);
+            if (cap.dims && (cap.dims.width !== viewport.width || cap.dims.height !== viewport.height)) {
+              viewport = cap.dims;
+              orientation = viewport.width >= viewport.height ? 'landscape' : 'portrait';
+            }
+          } else {
+            const latestPages = this.context.pages().filter((p) => !p.isClosed());
+            if (latestPages.length > 0 && latestPages[latestPages.length - 1] !== this.activePage) {
+              this.activePage = latestPages[latestPages.length - 1];
+              await this.activePage.bringToFront().catch(() => {});
+            }
+            frameBuf = await this.activePage.screenshot({ type: 'jpeg', quality: 82 });
           }
 
-          const jpgBuffer = await this.activePage.screenshot({ type: 'jpeg', quality: 82 });
           if (step === 1 || step % 15 === 0) {
-            fs.writeFileSync(path.join(shotsDir, `step_${String(step).padStart(3, '0')}.jpg`), jpgBuffer);
+            const ext = isMuMu ? 'png' : 'jpg';
+            fs.writeFileSync(path.join(shotsDir, `step_${String(step).padStart(3, '0')}.${ext}`), frameBuf);
           }
 
-          const { apiBase64, grayBuf } = prepareFrameForVision(jpgBuffer, tmpApiJpgPath);
-          const mae = computeGameAreaMae(prevGray, grayBuf);
+          const { apiBase64, grayBuf } = prepareFrameForVision(frameBuf, tmpApiJpgPath, orientation);
+          const mae = computeGameAreaMae(prevGray, grayBuf, orientation, skipTopRows);
           prevGray = grayBuf;
 
-          // Cap nhat preview frame ngay lap tuc
           this.emitSnapshot({
             elapsedSec: Number(elapsedSec.toFixed(1)),
+            orientation,
+            viewport,
             latestFrame: `data:image/jpeg;base64,${apiBase64}`,
           });
 
-          if (lastActionWasWait && mae !== null && mae < 11.5 && consecutiveSkips < 2) {
+          if (lastActionWasWait && mae !== null && mae < 11.5 && consecutiveSkips < 4) {
             skippedCalls += 1;
             consecutiveSkips += 1;
             const skipEntry = {
@@ -288,12 +418,19 @@ export class KklAutoRunner extends EventEmitter {
               x: null,
               y: null,
               tokens: 0,
-              reason: `Man hinh it thay doi (MAE=${mae.toFixed(1)}), bo qua API tiet kiem token`,
+              reason: `Man hinh it thay doi (MAE=${mae.toFixed(1)}), bo qua API tiet kiem RPD`,
             };
             fullLogs.push(skipEntry);
             this.pushLog(skipEntry);
-            this.emitSnapshot({ skippedCalls, currentState: 'combat (tiet kiem token)' });
-            const woke = await this.smartWaitDuringCombat(this.activePage, Math.max(stepIntervalMs, 4000), grayBuf, runEndMs);
+            this.emitSnapshot({ skippedCalls, currentState: 'combat (tiet kiem RPD)' });
+            const woke = await this.smartWaitDuringCombat(
+              getGrayForWakeup,
+              Math.max(stepIntervalMs, 2200),
+              grayBuf,
+              runEndMs,
+              orientation,
+              skipTopRows
+            );
             if (woke) lastActionWasWait = false;
             continue;
           }
@@ -313,6 +450,19 @@ export class KklAutoRunner extends EventEmitter {
             if (ababLoop) {
               loopWarning = true;
               modeHint = `VÒNG LẶP 2 BƯỚC (A-B-A-B): Bạn đang lặp mở bảng Mua vật phẩm rồi đóng X! HÃY BẤM X / TRỞ VỀ THOÁT HẲN TÍNH NĂNG NÀY RA MÀN HÌNH CHÍNH NGAY!`;
+            }
+          }
+          if (!loopWarning && recentClicks.length >= 2) {
+            const tail2 = recentClicks.slice(-2);
+            const sameDeadSpot2 =
+              isSameSpot(tail2[0], tail2[1]) &&
+              tail2[0].noChange &&
+              tail2[1].noChange &&
+              tail2[0].state !== 'quest_bar';
+            if (sameDeadSpot2) {
+              loopWarning = true;
+              cooldownSpots.push({ x: tail2[0].x, y: tail2[0].y, untilMs: Date.now() + 60000 });
+              modeHint = `CẢNH BÁO TAB/NÚT CHẾT: Bạn vừa bấm (${tail2[0].x}, ${tail2[0].y}) 2 lần liên tiếp nhưng màn hình ĐỨNG IM (đây có thể là tiêu đề Tab đang mở sẵn có dấu ! hoặc nút thiếu nguyên liệu). CẤM BẤM LẠI! Hãy tìm nút hành động thật ở phía dưới bảng (VD: Tăng Cấp, Tăng Cấp Nhanh, Cường Hóa, icon mũi tên xanh ↑ còn >0) hoặc bấm nút X/Trở về thoát ra!`;
             }
           }
           if (!loopWarning && recentClicks.length >= 3) {
@@ -369,7 +519,13 @@ export class KklAutoRunner extends EventEmitter {
             const res = await askGeminiNextAction({
               apiKey,
               modelRef,
-              gameName: gameName || 'Game H5',
+              gameName: gameName || 'Game',
+              platform,
+              orientation,
+              viewport,
+              language,
+              allowDrag,
+              aiNotes,
               base64Jpg: apiBase64,
               modules,
               elapsedSec,
@@ -379,6 +535,7 @@ export class KklAutoRunner extends EventEmitter {
             });
             decision = res.decision;
             usage = res.usage;
+            lastModelUsed = res.modelUsed || modelRef.current;
             apiCalls += 1;
             totalPromptTokens += usage.promptTokens;
             totalOutputTokens += usage.outputTokens;
@@ -396,7 +553,7 @@ export class KklAutoRunner extends EventEmitter {
           }
 
           if (targetLevel > 0 && maxLevelSeen >= targetLevel) {
-            fs.writeFileSync(path.join(shotsDir, `final_lv${maxLevelSeen}.jpg`), jpgBuffer);
+            fs.writeFileSync(path.join(shotsDir, `final_lv${maxLevelSeen}.${isMuMu ? 'png' : 'jpg'}`), frameBuf);
             stopReason = `Dat cap do muc tieu Lv.${maxLevelSeen}`;
             fullLogs.push({ step, elapsedSec: Number(elapsedSec.toFixed(1)), ...decision, tokens: usage.totalTokens });
             break;
@@ -430,21 +587,50 @@ export class KklAutoRunner extends EventEmitter {
           let pixelX = null;
           let pixelY = null;
           let burstUsed = 1;
-          if (decision.action === 'click' && typeof decision.x_norm === 'number' && typeof decision.y_norm === 'number') {
+          const minY = isMuMu ? 5 : Math.round(viewport.height * 0.055);
+
+          if (isMuMu && decision.action === 'back') {
             lastActionWasWait = false;
-            pixelX = Math.max(5, Math.min(VIEWPORT.width - 5, Math.round((decision.x_norm / 1000) * VIEWPORT.width)));
-            pixelY = Math.max(65, Math.min(VIEWPORT.height - 5, Math.round((decision.y_norm / 1000) * VIEWPORT.height)));
-            recentClicks.push({ x: pixelX, y: pixelY, state: decision.state });
+            pressBackMuMu(adbExec, targetDevice);
+          } else if (
+            allowDrag &&
+            decision.action === 'drag' &&
+            typeof decision.x_norm === 'number' &&
+            typeof decision.y_norm === 'number' &&
+            typeof decision.to_x_norm === 'number' &&
+            typeof decision.to_y_norm === 'number'
+          ) {
+            lastActionWasWait = false;
+            pixelX = Math.max(5, Math.min(viewport.width - 5, Math.round((decision.x_norm / 1000) * viewport.width)));
+            pixelY = Math.max(minY, Math.min(viewport.height - 5, Math.round((decision.y_norm / 1000) * viewport.height)));
+            const toX = Math.max(5, Math.min(viewport.width - 5, Math.round((decision.to_x_norm / 1000) * viewport.width)));
+            const toY = Math.max(minY, Math.min(viewport.height - 5, Math.round((decision.to_y_norm / 1000) * viewport.height)));
+            if (isMuMu) {
+              swipeMuMu(adbExec, targetDevice, pixelX, pixelY, toX, toY, 320);
+            } else {
+              await this.activePage.mouse.move(pixelX, pixelY);
+              await this.activePage.mouse.down();
+              await this.activePage.mouse.move(toX, toY, { steps: 12 });
+              await this.activePage.mouse.up();
+            }
+          } else if (decision.action === 'click' && typeof decision.x_norm === 'number' && typeof decision.y_norm === 'number') {
+            lastActionWasWait = false;
+            pixelX = Math.max(5, Math.min(viewport.width - 5, Math.round((decision.x_norm / 1000) * viewport.width)));
+            pixelY = Math.max(minY, Math.min(viewport.height - 5, Math.round((decision.y_norm / 1000) * viewport.height)));
+            const clickRec = { x: pixelX, y: pixelY, state: decision.state, noChange: false };
+            recentClicks.push(clickRec);
             if (recentClicks.length > 8) recentClicks.shift();
 
             const isQuickEquipOrTab = /mặc nhanh|sang tab|chuyển sang tab|icon/i.test(decision.reason || '');
-            const requestedRepeats =
-              upgradeEnabled && decision.state === 'upgrade_red_dot' && !loopWarning && !isQuickEquipOrTab
-                ? Math.max(1, Math.min(6, Number(decision.repeat_clicks || 5)))
-                : 1;
+            let requestedRepeats = 1;
+            if (upgradeEnabled && decision.state === 'upgrade_red_dot' && !loopWarning && !isQuickEquipOrTab) {
+              requestedRepeats = Math.max(1, Math.min(8, Number(decision.repeat_clicks || 5)));
+            } else if (decision.state === 'dialogue' && !loopWarning) {
+              requestedRepeats = Math.max(1, Math.min(3, Number(decision.repeat_clicks || 1)));
+            }
             burstUsed = requestedRepeats;
 
-            if (decision.state === 'upgrade' && pixelY > 780 && pixelX < 460) {
+            if (decision.state === 'upgrade' && pixelY > Math.round(viewport.height * 0.80)) {
               lastOpenedFeatureSpot = { x: pixelX, y: pixelY };
             }
             if (/trở về|thoát|đóng giao diện/i.test(decision.reason || '') && lastOpenedFeatureSpot) {
@@ -452,31 +638,57 @@ export class KklAutoRunner extends EventEmitter {
               lastOpenedFeatureSpot = null;
             }
 
-            const countBefore = this.context.pages().length;
-            for (let b = 0; b < requestedRepeats; b += 1) {
-              await this.activePage.mouse.click(pixelX, pixelY);
-              if (b < requestedRepeats - 1) await sleep(280);
+            if (isMuMu) {
+              for (let b = 0; b < requestedRepeats; b += 1) {
+                tapMuMu(adbExec, targetDevice, pixelX, pixelY);
+                if (b < requestedRepeats - 1) await sleep(260);
+              }
+            } else {
+              const countBefore = this.context.pages().length;
+              for (let b = 0; b < requestedRepeats; b += 1) {
+                await this.activePage.mouse.click(pixelX, pixelY);
+                if (b < requestedRepeats - 1) await sleep(260);
+              }
+              if (/chơi ngay/i.test(decision.reason || '')) {
+                await sleep(3500);
+                const pagesAfter = this.context.pages().filter((p) => !p.isClosed());
+                if (pagesAfter.length > countBefore) {
+                  this.activePage = pagesAfter[pagesAfter.length - 1];
+                  await this.activePage.bringToFront().catch(() => {});
+                }
+              }
             }
 
-            if (requestedRepeats > 1 && grayBuf) {
+            // Thuc thi toi da 2 diem bam phu trong cung 1 request (tang toc khong ton RPD)
+            if (!loopWarning && Array.isArray(decision.extra_clicks) && decision.extra_clicks.length > 0) {
+              for (const ec of decision.extra_clicks.slice(0, 2)) {
+                if (this.stopRequested) break;
+                if (typeof ec?.x_norm !== 'number' || typeof ec?.y_norm !== 'number') continue;
+                const delayExtra = Math.max(250, Math.min(900, Number(ec.delay_ms || 380)));
+                await sleep(delayExtra);
+                const pt = this.normToPixel(ec.x_norm, ec.y_norm, viewport, minY);
+                await this.clickPixel(isMuMu, adbExec, targetDevice, pt.x, pt.y);
+                pixelX = pt.x;
+                pixelY = pt.y;
+                burstUsed += 1;
+              }
+            }
+
+            let checkedClickMae = false;
+            if (grayBuf && (requestedRepeats > 1 || ['upgrade', 'upgrade_red_dot'].includes(decision.state))) {
+              checkedClickMae = true;
               await sleep(350);
-              const afterBurstGray = await captureGrayOnly(this.activePage);
-              const burstMae = computeGameAreaMae(grayBuf, afterBurstGray);
-              if (burstMae !== null && burstMae < 3.5) {
+              const afterClickGray = await getGrayForWakeup();
+              const clickMae = computeGameAreaMae(grayBuf, afterClickGray, orientation, skipTopRows);
+              if (clickMae !== null && clickMae < 2.2) {
+                clickRec.noChange = true;
+              }
+              if (requestedRepeats > 1 && clickMae !== null && clickMae < 3.5) {
                 cooldownSpots.push({ x: pixelX, y: pixelY, untilMs: Date.now() + 60000 });
                 if (lastOpenedFeatureSpot) {
                   cooldownSpots.push({ x: lastOpenedFeatureSpot.x, y: lastOpenedFeatureSpot.y, untilMs: Date.now() + 60000 });
                   lastOpenedFeatureSpot = null;
                 }
-              }
-            }
-
-            if (/chơi ngay/i.test(decision.reason || '')) {
-              await sleep(4000);
-              const pagesAfter = this.context.pages().filter((p) => !p.isClosed());
-              if (pagesAfter.length > countBefore) {
-                this.activePage = pagesAfter[pagesAfter.length - 1];
-                await this.activePage.bringToFront().catch(() => {});
               }
             }
           } else {
@@ -501,7 +713,7 @@ export class KklAutoRunner extends EventEmitter {
             repeat: burstUsed,
             uncertain_note: decision.uncertain_note || null,
             tokens: usage.totalTokens,
-            reason: decision.reason,
+            reason: `${decision.reason || ''}${lastModelUsed ? '' : ''}`,
           };
           fullLogs.push(entry);
           this.pushLog(entry);
@@ -512,18 +724,27 @@ export class KklAutoRunner extends EventEmitter {
             rpmCurrent: apiCallTimestamps.filter((t) => Date.now() - t < 60000).length,
             totalTokens,
             apiCalls,
-            modelUsed: modelRef.current,
+            modelUsed: lastModelUsed,
+            orientation,
+            viewport,
             lastClick: pixelX !== null ? { x: pixelX, y: pixelY, repeat: burstUsed } : null,
           });
 
           if (decision.action === 'wait') {
-            const woke = await this.smartWaitDuringCombat(this.activePage, Math.max(stepIntervalMs, 4000), grayBuf, runEndMs);
+            const woke = await this.smartWaitDuringCombat(
+              getGrayForWakeup,
+              Math.max(stepIntervalMs, 2200),
+              grayBuf,
+              runEndMs,
+              orientation,
+              skipTopRows
+            );
             if (woke) lastActionWasWait = false;
           } else {
-            let delayMs = stepIntervalMs;
-            if (decision.state === 'upgrade_red_dot') delayMs = 600;
-            else if (decision.state === 'tutorial_ring' || decision.state === 'quest_bar' || decision.state === 'dialogue') delayMs = 800;
-            else if (['side_quest', 'upgrade', 'quest_blocked', 'red_dot_done', 'event_claim', 'scout_shop'].includes(decision.state)) delayMs = 1100;
+            let delayMs = Math.min(stepIntervalMs, 800);
+            if (decision.state === 'upgrade_red_dot' || decision.state === 'upgrade') delayMs = 220;
+            else if (decision.state === 'tutorial_ring' || decision.state === 'quest_bar' || decision.state === 'dialogue') delayMs = 420;
+            else if (['side_quest', 'quest_blocked', 'red_dot_done', 'event_claim', 'scout_shop'].includes(decision.state)) delayMs = 550;
             await sleep(delayMs);
           }
         }
@@ -536,48 +757,58 @@ export class KklAutoRunner extends EventEmitter {
         if (fs.existsSync(tmpApiJpgPath)) fs.unlinkSync(tmpApiJpgPath);
       } catch {}
       try {
-        if (this.activePage && !this.activePage.isClosed()) {
+        if (isMuMu && lastCapturedBuf) {
+          fs.writeFileSync(path.join(shotsDir, 'final.png'), lastCapturedBuf);
+        } else if (this.activePage && !this.activePage.isClosed()) {
           const finalPng = await this.activePage.screenshot({ type: 'png' });
           fs.writeFileSync(path.join(shotsDir, 'final.png'), finalPng);
         }
       } catch {}
 
       const totalElapsed = ((Date.now() - startMs) / 1000).toFixed(1);
-      const videoObj = this.activePage?.video();
-      if (this.context) {
-        await this.context.close().catch(() => {});
-        this.context = null;
+      let mp4Path = null;
+
+      if (isMuMu) {
+        if (adbRecorder) {
+          mp4Path = await adbRecorder.stopAndFinalize(path.join(runDir, 'gameplay_test.mp4'));
+        }
+      } else {
+        const videoObj = this.activePage?.video();
+        if (this.context) {
+          await this.context.close().catch(() => {});
+          this.context = null;
+        }
+        let srcWebm = null;
+        try {
+          if (videoObj) srcWebm = await videoObj.path();
+        } catch {}
+        if (!srcWebm || !fs.existsSync(srcWebm)) {
+          const webmFiles = fs.existsSync(rawVideoDir)
+            ? fs
+                .readdirSync(rawVideoDir)
+                .filter((f) => f.endsWith('.webm'))
+                .map((f) => ({ path: path.join(rawVideoDir, f), size: fs.statSync(path.join(rawVideoDir, f)).size }))
+                .sort((a, b) => b.size - a.size)
+            : [];
+          if (webmFiles.length > 0) srcWebm = webmFiles[0].path;
+        }
+        mp4Path = convertWebmToMp4(srcWebm, path.join(runDir, 'gameplay_test.mp4'));
       }
 
-      let srcWebm = null;
-      try {
-        if (videoObj) srcWebm = await videoObj.path();
-      } catch {}
-      if (!srcWebm || !fs.existsSync(srcWebm)) {
-        const webmFiles = fs.existsSync(rawVideoDir)
-          ? fs
-              .readdirSync(rawVideoDir)
-              .filter((f) => f.endsWith('.webm'))
-              .map((f) => ({ path: path.join(rawVideoDir, f), size: fs.statSync(path.join(rawVideoDir, f)).size }))
-              .sort((a, b) => b.size - a.size)
-          : [];
-        if (webmFiles.length > 0) srcWebm = webmFiles[0].path;
-      }
-
-      const mp4Path = convertWebmToMp4(srcWebm, path.join(runDir, 'gameplay_test.mp4'));
       fs.writeFileSync(path.join(runDir, 'steps_log.json'), JSON.stringify(fullLogs, null, 2), 'utf8');
 
       const uncertainItems = fullLogs.filter((l) => l.uncertain_note);
       const summaryMd = [
         `# KKL Auto - Kết Quả Test Gameplay`,
-        `- **Game**: ${gameName || 'Game H5'} (${gameUrl})`,
+        `- **Game**: ${gameName || 'Game'} (${isMuMu ? `MuMu ADB: ${targetDevice || adbDevice || 'auto'}` : gameUrl})`,
+        `- **Khung hình & Ngôn ngữ**: ${orientation === 'landscape' ? 'Ngang 16:9' : 'Dọc 9:16'} (${viewport.width}x${viewport.height}) · ${language}`,
         `- **Model Vision**: ${modelRef.current}`,
         `- **Thời gian chạy**: ${totalElapsed}s`,
         `- **Level cao nhất ghi nhận**: ${maxLevelSeen || 'Chưa đọc được'}`,
         `- **Lý do dừng**: ${stopReason}`,
         `- **Tổng số bước**: ${fullLogs.length} (Gọi API: ${apiCalls} | Bỏ qua nhờ Frame-Diff: ${skippedCalls})`,
         `- **Tổng Token thực tế**: ${totalTokens.toLocaleString()} (Input: ${totalPromptTokens.toLocaleString()} | Output: ${totalOutputTokens.toLocaleString()})`,
-        `- **Video (600x914)**: ${mp4Path || 'Không có'}`,
+        `- **Video (${viewport.width}x${viewport.height})**: ${mp4Path || 'Không có'}`,
         '',
         ...(uncertainItems.length > 0
           ? [
@@ -594,6 +825,629 @@ export class KklAutoRunner extends EventEmitter {
       ].join('\n');
       const reportPath = path.join(runDir, 'report.md');
       fs.writeFileSync(reportPath, summaryMd, 'utf8');
+
+      if (this.status !== 'error') this.status = 'completed';
+      this.emitSnapshot({
+        mp4Path,
+        reportPath,
+        currentState: stopReason,
+      });
+    }
+  }
+
+  normToPixel(xNorm, yNorm, viewport, minY) {
+    return {
+      x: Math.max(5, Math.min(viewport.width - 5, Math.round((xNorm / 1000) * viewport.width))),
+      y: Math.max(minY, Math.min(viewport.height - 5, Math.round((yNorm / 1000) * viewport.height))),
+    };
+  }
+
+  async waitWhilePaused() {
+    while (this.paused && !this.stopRequested) {
+      await sleep(300);
+    }
+    return !this.stopRequested;
+  }
+
+  async waitForRpmSlot(apiCallTimestamps, maxRpm) {
+    if (!maxRpm || maxRpm <= 0) return true;
+    while (!this.stopRequested) {
+      while (this.paused && !this.stopRequested) await sleep(300);
+      if (this.stopRequested) return false;
+      const now = Date.now();
+      while (apiCallTimestamps.length > 0 && now - apiCallTimestamps[0] >= 60000) {
+        apiCallTimestamps.shift();
+      }
+      this.emitSnapshot({ rpmCurrent: apiCallTimestamps.length });
+      if (apiCallTimestamps.length < maxRpm) return true;
+      const waitMs = Math.min(apiCallTimestamps[0] + 60300 - now, 15000);
+      this.emitSnapshot({ currentState: `Giữ nhịp <= ${maxRpm} RPM...` });
+      await sleep(Math.max(150, waitMs));
+    }
+    return false;
+  }
+
+  async clickPixel(isMuMu, adbExec, targetDevice, x, y) {
+    if (isMuMu) {
+      tapMuMu(adbExec, targetDevice, x, y);
+    } else if (this.activePage && !this.activePage.isClosed()) {
+      await this.activePage.mouse.click(x, y);
+    }
+  }
+
+  async typeGiftcode(isMuMu, adbExec, targetDevice, code) {
+    if (isMuMu) {
+      clearInputMuMu(adbExec, targetDevice, 24);
+      await sleep(120);
+      typeTextMuMu(adbExec, targetDevice, code);
+      await sleep(280);
+      if (isImeVisibleMuMu(adbExec, targetDevice)) {
+        sendEnterMuMu(adbExec, targetDevice);
+        await sleep(350);
+        if (isImeVisibleMuMu(adbExec, targetDevice)) {
+          pressBackMuMu(adbExec, targetDevice);
+          await sleep(280);
+        }
+      }
+      return;
+    }
+    if (this.activePage && !this.activePage.isClosed()) {
+      await this.activePage.keyboard.press('Control+A');
+      await this.activePage.keyboard.press('Backspace');
+      await sleep(80);
+      await this.activePage.keyboard.type(code, { delay: 20 });
+      await sleep(220);
+    }
+  }
+
+  async captureStepFrame(isMuMu, adbExec, targetDevice, adbRecorder, viewport, orientation, tmpApiJpgPath) {
+    let frameBuf;
+    let nextViewport = viewport;
+    let nextOrientation = orientation;
+    if (isMuMu) {
+      const cap = captureMuMuScreen(adbExec, targetDevice);
+      frameBuf = cap.pngBuffer;
+      if (adbRecorder) adbRecorder.recordFallbackFrame(frameBuf);
+      if (cap.dims && (cap.dims.width !== viewport.width || cap.dims.height !== viewport.height)) {
+        nextViewport = cap.dims;
+        nextOrientation = nextViewport.width >= nextViewport.height ? 'landscape' : 'portrait';
+      }
+    } else {
+      const latestPages = this.context.pages().filter((p) => !p.isClosed());
+      if (latestPages.length > 0 && latestPages[latestPages.length - 1] !== this.activePage) {
+        this.activePage = latestPages[latestPages.length - 1];
+        await this.activePage.bringToFront().catch(() => {});
+      }
+      frameBuf = await this.activePage.screenshot({ type: 'jpeg', quality: 82 });
+    }
+    const { apiBase64, grayBuf } = prepareFrameForVision(frameBuf, tmpApiJpgPath, nextOrientation);
+    return { frameBuf, apiBase64, grayBuf, viewport: nextViewport, orientation: nextOrientation };
+  }
+
+  async startGiftcode(runConfig) {
+    if (this.status === 'running' || this.status === 'waiting_login' || this.status === 'paused') {
+      throw new Error('Phien KKL Auto dang chay.');
+    }
+
+    const {
+      apiKey,
+      geminiApiKeys = apiKey ? [apiKey] : [],
+      openaiApiKeys = [],
+      openaiModel = 'gpt-4.1-mini',
+      visionStrategy = 'auto_fallback',
+      model,
+      gameName,
+      platform = 'web',
+      gameUrl,
+      adbPath: customAdbPath = '',
+      adbDevice = '',
+      packageName = '',
+      orientation: initialOrientation = 'portrait',
+      language = 'vi',
+      aiNotes = '',
+      giftcodeGuide = '',
+      codes = [],
+      codeDelayMs = 2200,
+      maxRpm = 13,
+      browserChannel = 'chrome',
+      skipLoginWait = false,
+    } = runConfig;
+
+    if (geminiApiKeys.length === 0 && openaiApiKeys.length === 0) {
+      throw new Error('Chua co GEMINI_API_KEY hoac OPENAI_API_KEY trong file .env');
+    }
+    if (!Array.isArray(codes) || codes.length === 0) throw new Error('Danh sach giftcode dang trong.');
+
+    const runId = `gift_${new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19)}`;
+    const runDir = path.join(RUNS_DIR, runId);
+    const shotsDir = path.join(runDir, 'screenshots');
+    const rawVideoDir = path.join(runDir, 'raw_video');
+    fs.mkdirSync(PROFILE_DIR, { recursive: true });
+    fs.mkdirSync(shotsDir, { recursive: true });
+    fs.mkdirSync(rawVideoDir, { recursive: true });
+
+    let orientation = initialOrientation;
+    let viewport = getViewport(orientation);
+    const isMuMu = platform === 'mumu';
+
+    this.stopRequested = false;
+    this.paused = false;
+    this.snapshot = {
+      status: 'waiting_login',
+      mode: 'giftcode',
+      giftcodeProgress: { current: 0, total: codes.length },
+      runId,
+      runDir,
+      elapsedSec: 0,
+      durationSeconds: 0,
+      level: null,
+      currentState: isMuMu ? 'Đang kết nối MuMu (Giftcode)' : 'Đang mở game (Giftcode)',
+      rpmCurrent: 0,
+      maxRpm,
+      totalTokens: 0,
+      apiCalls: 0,
+      skippedCalls: 0,
+      modelUsed: model,
+      platform,
+      orientation,
+      viewport,
+      lastClick: null,
+      latestFrame: null,
+      mp4Path: null,
+      reportPath: null,
+      shotsDir,
+      logs: [],
+      uncertainItems: [],
+      error: null,
+    };
+    this.status = 'waiting_login';
+    this.emitSnapshot();
+
+    const modelRef = {
+      current: model,
+      geminiApiKeys,
+      openaiApiKeys,
+      openaiModel,
+      visionStrategy,
+      turnCounter: 0,
+    };
+    let lastModelUsed = model;
+    const tmpApiJpgPath = path.join(runDir, '_tmp_vision_resized.jpg');
+    const fullLogs = [];
+    const apiCallTimestamps = [];
+    const redeemedRecords = [];
+    let totalPromptTokens = 0;
+    let totalOutputTokens = 0;
+    let totalTokens = 0;
+    let apiCalls = 0;
+    let step = 0;
+    let startMs = Date.now();
+    let stopReason = 'Hoan tat';
+
+    let adbExec = '';
+    let targetDevice = '';
+    let adbRecorder = null;
+    let lastCapturedBuf = null;
+
+    try {
+      if (isMuMu) {
+        adbExec = findAdbExecutable(customAdbPath);
+        const devices = connectMuMuAndListDevices(adbExec).filter((d) => d.status === 'device');
+        if (devices.length === 0) {
+          throw new Error('Khong tim thay thiet bi MuMu nao qua ADB. Hay mo MuMu Player truoc.');
+        }
+        targetDevice = adbDevice && devices.some((d) => d.id === adbDevice) ? adbDevice : devices[0].id;
+        if (packageName) {
+          try {
+            launchPackage(adbExec, targetDevice, packageName);
+            await sleep(2500);
+          } catch {}
+        }
+        const initialCap = captureMuMuScreen(adbExec, targetDevice);
+        lastCapturedBuf = initialCap.pngBuffer;
+        if (initialCap.dims) {
+          viewport = initialCap.dims;
+          orientation = viewport.width >= viewport.height ? 'landscape' : 'portrait';
+        }
+        const initPreview = prepareFrameForVision(initialCap.pngBuffer, tmpApiJpgPath, orientation);
+        this.emitSnapshot({
+          orientation,
+          viewport,
+          latestFrame: `data:image/jpeg;base64,${initPreview.apiBase64}`,
+          currentState: `Đã kết nối MuMu (${targetDevice}) — Chờ sẵn sàng`,
+        });
+      } else {
+        this.context = await chromium.launchPersistentContext(PROFILE_DIR, {
+          channel: browserChannel || 'chrome',
+          headless: false,
+          viewport,
+          deviceScaleFactor: 1,
+          recordVideo: { dir: rawVideoDir, size: viewport },
+          args: ['--disable-blink-features=AutomationControlled'],
+        });
+        this.activePage = this.context.pages()[0] || (await this.context.newPage());
+        this.context.on('page', async (newPage) => {
+          try {
+            await newPage.waitForLoadState('domcontentloaded', { timeout: 15000 });
+          } catch {}
+          this.activePage = newPage;
+        });
+        await this.activePage.goto(gameUrl, { waitUntil: 'domcontentloaded', timeout: 60000 });
+      }
+
+      if (!skipLoginWait) {
+        await new Promise((resolve) => {
+          this.readyPromiseResolve = resolve;
+        });
+      } else {
+        await sleep(3000);
+      }
+
+      if (this.stopRequested) {
+        stopReason = 'Dung truoc khi bat dau';
+      } else {
+        if (isMuMu) {
+          adbRecorder = new AdbVideoRecorder({
+            adbPath: adbExec,
+            deviceId: targetDevice,
+            rawVideoDir,
+            ffmpegPath: findFfmpeg(),
+          });
+          adbRecorder.start();
+        } else {
+          const openPages = this.context.pages().filter((p) => !p.isClosed());
+          if (openPages.length > 0) {
+            this.activePage = openPages[openPages.length - 1];
+            await this.activePage.bringToFront().catch(() => {});
+          }
+        }
+
+        this.status = 'running';
+        startMs = Date.now();
+        this.emitSnapshot({ currentState: `Đang tìm chỗ nhập code (${codes.length} mã)...` });
+
+        // GIAI DOAN 1: Tim man hinh nhap Giftcode (dung AI Vision, toi da 14 buoc)
+        let inputCoord = null;
+        let claimCoord = null;
+        let lastActionDesc = '';
+        const MAX_NAV_STEPS = 14;
+
+        for (let nav = 1; nav <= MAX_NAV_STEPS && !this.stopRequested; nav += 1) {
+          if (!(await this.waitWhilePaused())) {
+            stopReason = 'Nguoi dung bam Dung';
+            break;
+          }
+          step += 1;
+          const elapsedSec = Number(((Date.now() - startMs) / 1000).toFixed(1));
+          const cap = await this.captureStepFrame(
+            isMuMu,
+            adbExec,
+            targetDevice,
+            adbRecorder,
+            viewport,
+            orientation,
+            tmpApiJpgPath
+          );
+          lastCapturedBuf = cap.frameBuf;
+          viewport = cap.viewport;
+          orientation = cap.orientation;
+          const minY = isMuMu ? 5 : Math.round(viewport.height * 0.055);
+
+          this.emitSnapshot({
+            elapsedSec,
+            orientation,
+            viewport,
+            latestFrame: `data:image/jpeg;base64,${cap.apiBase64}`,
+          });
+
+          if (!(await this.waitForRpmSlot(apiCallTimestamps, maxRpm))) {
+            stopReason = 'Nguoi dung bam Dung';
+            break;
+          }
+
+          let res;
+          try {
+            apiCallTimestamps.push(Date.now());
+            res = await askGeminiGiftcodeAction({
+              apiKey,
+              modelRef,
+              gameName: gameName || 'Game',
+              platform,
+              orientation,
+              viewport,
+              language,
+              aiNotes,
+              giftcodeGuide,
+              base64Jpg: cap.apiBase64,
+              stepIndex: nav,
+              lastActionDesc,
+            });
+          } catch (err) {
+            const errEntry = { step, elapsedSec, state: 'giftcode_nav', action: 'error', reason: err.message };
+            fullLogs.push(errEntry);
+            this.pushLog(errEntry);
+            await sleep(2000);
+            continue;
+          }
+
+          const { decision, usage } = res;
+          apiCalls += 1;
+          totalPromptTokens += usage.promptTokens;
+          totalOutputTokens += usage.outputTokens;
+          totalTokens += usage.totalTokens;
+
+          if (
+            decision.status === 'ready_to_type' &&
+            typeof decision.input_x_norm === 'number' &&
+            typeof decision.input_y_norm === 'number' &&
+            typeof decision.claim_x_norm === 'number' &&
+            typeof decision.claim_y_norm === 'number'
+          ) {
+            inputCoord = this.normToPixel(decision.input_x_norm, decision.input_y_norm, viewport, minY);
+            claimCoord = this.normToPixel(decision.claim_x_norm, decision.claim_y_norm, viewport, minY);
+            fs.writeFileSync(path.join(shotsDir, `giftcode_screen.${isMuMu ? 'png' : 'jpg'}`), cap.frameBuf);
+
+            const readyEntry = {
+              step,
+              elapsedSec,
+              state: 'giftcode_ready',
+              action: 'calibrated',
+              x: inputCoord.x,
+              y: inputCoord.y,
+              tokens: usage.totalTokens,
+              reason: `Thấy ô nhập (${inputCoord.x},${inputCoord.y}) & Nhận thưởng (${claimCoord.x},${claimCoord.y}). Bắt đầu nhập ${codes.length} mã (0 token/mã)!`,
+            };
+            fullLogs.push(readyEntry);
+            this.pushLog(readyEntry);
+            this.emitSnapshot({ apiCalls, totalTokens, modelUsed: modelRef.current });
+            break;
+          }
+
+          let px = null;
+          let py = null;
+          if (isMuMu && decision.action === 'back') {
+            pressBackMuMu(adbExec, targetDevice);
+          } else if (
+            decision.action === 'click' &&
+            typeof decision.x_norm === 'number' &&
+            typeof decision.y_norm === 'number'
+          ) {
+            const pt = this.normToPixel(decision.x_norm, decision.y_norm, viewport, minY);
+            px = pt.x;
+            py = pt.y;
+            await this.clickPixel(isMuMu, adbExec, targetDevice, px, py);
+          }
+
+          lastActionDesc = `${decision.action} (${px ?? '-'},${py ?? '-'}) - ${decision.reason || ''}`;
+          const navEntry = {
+            step,
+            elapsedSec,
+            state: decision.status || 'giftcode_nav',
+            action: decision.action,
+            x: px,
+            y: py,
+            tokens: usage.totalTokens,
+            reason: decision.reason,
+          };
+          fullLogs.push(navEntry);
+          this.pushLog(navEntry);
+          this.emitSnapshot({
+            apiCalls,
+            totalTokens,
+            modelUsed: modelRef.current,
+            currentState: `Mở màn nhập code (bước ${nav}/${MAX_NAV_STEPS})`,
+            lastClick: px !== null ? { x: px, y: py, repeat: 1 } : null,
+          });
+          await sleep(decision.action === 'wait' ? 2500 : 1300);
+        }
+
+        if (!this.stopRequested && (!inputCoord || !claimCoord)) {
+          stopReason = `Khong tim thay o nhap code sau ${MAX_NAV_STEPS} buoc — hay kiem tra lai Note huong dan`;
+        }
+
+        // GIAI DOAN 2: Nhap tung ma trong list (1 lan duy nhat, 0 token cho ma #2..#N)
+        if (!this.stopRequested && inputCoord && claimCoord) {
+          let dismissCoord = null;
+          const minY = isMuMu ? 5 : Math.round(viewport.height * 0.055);
+
+          for (let i = 0; i < codes.length; i += 1) {
+            if (!(await this.waitWhilePaused())) {
+              stopReason = 'Nguoi dung bam Dung';
+              break;
+            }
+            const code = codes[i];
+            const elapsedSec = Number(((Date.now() - startMs) / 1000).toFixed(1));
+            this.emitSnapshot({
+              elapsedSec,
+              giftcodeProgress: { current: i + 1, total: codes.length },
+              currentState: `Đang nhập mã ${i + 1}/${codes.length}: ${code}`,
+            });
+
+            // 1. Tap/Click vao o nhap code
+            await this.clickPixel(isMuMu, adbExec, targetDevice, inputCoord.x, inputCoord.y);
+            await sleep(450);
+
+            // 2. Xoa text cu & nhap ma moi
+            await this.typeGiftcode(isMuMu, adbExec, targetDevice, code);
+
+            // Cap nhat preview de nhin thay ma da dien vao o
+            try {
+              const typedCap = await this.captureStepFrame(
+                isMuMu,
+                adbExec,
+                targetDevice,
+                adbRecorder,
+                viewport,
+                orientation,
+                tmpApiJpgPath
+              );
+              lastCapturedBuf = typedCap.frameBuf;
+              this.emitSnapshot({
+                latestFrame: `data:image/jpeg;base64,${typedCap.apiBase64}`,
+                lastClick: { x: inputCoord.x, y: inputCoord.y, repeat: 1 },
+              });
+            } catch {}
+
+            // 3. Bam nut Nhan Thuong
+            await this.clickPixel(isMuMu, adbExec, targetDevice, claimCoord.x, claimCoord.y);
+            step += 1;
+            const claimEntry = {
+              step,
+              elapsedSec: Number(((Date.now() - startMs) / 1000).toFixed(1)),
+              state: 'giftcode_claim',
+              action: 'claim',
+              x: claimCoord.x,
+              y: claimCoord.y,
+              tokens: 0,
+              reason: `[${i + 1}/${codes.length}] Nhập "${code}" -> bấm Nhận thưởng (0 token)`,
+            };
+            redeemedRecords.push({ index: i + 1, code });
+            fullLogs.push(claimEntry);
+            this.pushLog(claimEntry);
+            this.emitSnapshot({
+              lastClick: { x: claimCoord.x, y: claimCoord.y, repeat: 1 },
+            });
+
+            await sleep(codeDelayMs);
+
+            // Cap nhat anh sau khi bam Nhan thuong
+            let postCap = null;
+            try {
+              postCap = await this.captureStepFrame(
+                isMuMu,
+                adbExec,
+                targetDevice,
+                adbRecorder,
+                viewport,
+                orientation,
+                tmpApiJpgPath
+              );
+              lastCapturedBuf = postCap.frameBuf;
+              this.emitSnapshot({ latestFrame: `data:image/jpeg;base64,${postCap.apiBase64}` });
+            } catch {}
+
+            // Chi dung dung 1 API call duy nhat sau ma dau tien (neu con ma sau) de biet game co bat popup chan man hinh khong
+            if (i === 0 && codes.length > 1 && postCap) {
+              if (await this.waitForRpmSlot(apiCallTimestamps, maxRpm)) {
+                try {
+                  apiCallTimestamps.push(Date.now());
+                  const postRes = await askGeminiGiftcodePostClaim({
+                    apiKey,
+                    modelRef,
+                    gameName: gameName || 'Game',
+                    orientation,
+                    base64Jpg: postCap.apiBase64,
+                  });
+                  apiCalls += 1;
+                  totalPromptTokens += postRes.usage.promptTokens;
+                  totalOutputTokens += postRes.usage.outputTokens;
+                  totalTokens += postRes.usage.totalTokens;
+                  const pd = postRes.decision;
+                  if (
+                    pd.has_blocking_popup &&
+                    typeof pd.dismiss_x_norm === 'number' &&
+                    typeof pd.dismiss_y_norm === 'number'
+                  ) {
+                    dismissCoord = this.normToPixel(pd.dismiss_x_norm, pd.dismiss_y_norm, viewport, minY);
+                    await this.clickPixel(isMuMu, adbExec, targetDevice, dismissCoord.x, dismissCoord.y);
+                    await sleep(500);
+                  }
+                  step += 1;
+                  const checkEntry = {
+                    step,
+                    elapsedSec: Number(((Date.now() - startMs) / 1000).toFixed(1)),
+                    state: 'giftcode_check',
+                    action: dismissCoord ? 'dismiss_popup' : 'clean',
+                    x: dismissCoord?.x ?? null,
+                    y: dismissCoord?.y ?? null,
+                    tokens: postRes.usage.totalTokens,
+                    reason: dismissCoord
+                      ? `Phát hiện popup chắn sau nhận mã — tự đóng tại (${dismissCoord.x},${dismissCoord.y}) cho các mã sau`
+                      : `Không có popup chắn (${pd.note || 'sẵn sàng nhập tiếp 0 token'})`,
+                  };
+                  fullLogs.push(checkEntry);
+                  this.pushLog(checkEntry);
+                  this.emitSnapshot({ apiCalls, totalTokens });
+                } catch {}
+              }
+            } else if (i > 0 && dismissCoord && i < codes.length - 1) {
+              await this.clickPixel(isMuMu, adbExec, targetDevice, dismissCoord.x, dismissCoord.y);
+              await sleep(450);
+            }
+          }
+
+          if (!this.stopRequested && redeemedRecords.length === codes.length) {
+            stopReason = `Hoàn tất nhập ${redeemedRecords.length}/${codes.length} giftcode (chỉ chạy 1 lần)`;
+          }
+        }
+      }
+    } catch (err) {
+      this.status = 'error';
+      stopReason = err.message;
+      this.emitSnapshot({ error: err.message });
+    } finally {
+      try {
+        if (fs.existsSync(tmpApiJpgPath)) fs.unlinkSync(tmpApiJpgPath);
+      } catch {}
+      try {
+        if (isMuMu && lastCapturedBuf) {
+          fs.writeFileSync(path.join(shotsDir, 'final.png'), lastCapturedBuf);
+        } else if (this.activePage && !this.activePage.isClosed()) {
+          const finalPng = await this.activePage.screenshot({ type: 'png' });
+          fs.writeFileSync(path.join(shotsDir, 'final.png'), finalPng);
+        }
+      } catch {}
+
+      const totalElapsed = ((Date.now() - startMs) / 1000).toFixed(1);
+      let mp4Path = null;
+      if (isMuMu) {
+        if (adbRecorder) {
+          mp4Path = await adbRecorder.stopAndFinalize(path.join(runDir, 'gameplay_test.mp4'));
+        }
+      } else {
+        const videoObj = this.activePage?.video();
+        if (this.context) {
+          await this.context.close().catch(() => {});
+          this.context = null;
+        }
+        let srcWebm = null;
+        try {
+          if (videoObj) srcWebm = await videoObj.path();
+        } catch {}
+        if (!srcWebm || !fs.existsSync(srcWebm)) {
+          const webmFiles = fs.existsSync(rawVideoDir)
+            ? fs
+                .readdirSync(rawVideoDir)
+                .filter((f) => f.endsWith('.webm'))
+                .map((f) => ({ path: path.join(rawVideoDir, f), size: fs.statSync(path.join(rawVideoDir, f)).size }))
+                .sort((a, b) => b.size - a.size)
+            : [];
+          if (webmFiles.length > 0) srcWebm = webmFiles[0].path;
+        }
+        mp4Path = convertWebmToMp4(srcWebm, path.join(runDir, 'gameplay_test.mp4'));
+      }
+
+      fs.writeFileSync(path.join(runDir, 'steps_log.json'), JSON.stringify(fullLogs, null, 2), 'utf8');
+      const reportMd = [
+        `# KKL Auto - Kết Quả Nhập Giftcode Ingame`,
+        `- **Game**: ${gameName || 'Game'} (${isMuMu ? `MuMu ADB: ${targetDevice || adbDevice || 'auto'}` : gameUrl})`,
+        `- **Thời gian chạy**: ${totalElapsed}s`,
+        `- **Trạng thái dừng**: ${stopReason}`,
+        `- **Số mã đã nhập**: ${redeemedRecords.length}/${codes.length}`,
+        `- **Tổng Token thực tế**: ${totalTokens.toLocaleString()} (${apiCalls} lần gọi Vision)`,
+        `- **Video**: ${mp4Path || 'Không có'}`,
+        '',
+        `## Danh sách mã đã thực hiện`,
+        ...redeemedRecords.map((r) => `- #${r.index}: \`${r.code}\``),
+        '',
+        `## Nhật ký thao tác`,
+        ...fullLogs.map(
+          (l) =>
+            `- \`${l.elapsedSec}s\` [Step ${l.step}${l.tokens ? ` | ${l.tokens} tok` : ''}] **${l.state}** → \`${l.action}\` (${l.x ?? '-'}, ${l.y ?? '-'}): ${l.reason || ''}`
+        ),
+      ].join('\n');
+      const reportPath = path.join(runDir, 'report.md');
+      fs.writeFileSync(reportPath, reportMd, 'utf8');
 
       if (this.status !== 'error') this.status = 'completed';
       this.emitSnapshot({

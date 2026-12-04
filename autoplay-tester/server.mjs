@@ -2,7 +2,8 @@ import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import { execFile } from 'node:child_process';
-import { DEFAULT_MODULES, ROOT_DIR, getEnvConfig, loadGames, saveGames } from './lib/config.mjs';
+import { DEFAULT_MODULES, ROOT_DIR, getEnvConfig, loadGames, normalizeGame, saveGames } from './lib/config.mjs';
+import { connectMuMuAndListDevices, findAdbExecutable, findScrcpyExecutable, listInstalledPackages } from './lib/adb.mjs';
 import { KklAutoRunner } from './lib/engine.mjs';
 
 const PUBLIC_DIR = path.join(ROOT_DIR, 'public');
@@ -63,9 +64,29 @@ const server = http.createServer(async (req, res) => {
       gameUrl: envCfg.gameUrl,
       durationMinutes: envCfg.durationMinutes,
       maxRpm: envCfg.maxRpm,
-      hasApiKey: Boolean(envCfg.apiKey),
+      hasApiKey: envCfg.geminiApiKeys.length > 0 || envCfg.openaiApiKeys.length > 0,
+      geminiKeysCount: envCfg.geminiApiKeys.length,
+      openaiKeysCount: envCfg.openaiApiKeys.length,
+      openaiModel: envCfg.openaiModel,
+      visionStrategy: envCfg.visionStrategy,
       games: loadGames(),
       defaultModules: DEFAULT_MODULES,
+    });
+  }
+
+  if (req.method === 'GET' && pathname === '/api/mumu/status') {
+    const envCfg = getEnvConfig();
+    const adbPath = findAdbExecutable(envCfg.adbPath);
+    const adbExists = adbPath === 'adb' || fs.existsSync(adbPath);
+    const devices = adbExists ? connectMuMuAndListDevices(adbPath) : [];
+    const online = devices.find((d) => d.status === 'device');
+    const packages = online ? listInstalledPackages(adbPath, online.id) : [];
+    return sendJson(res, 200, {
+      adbExists,
+      adbPath,
+      scrcpyFound: Boolean(findScrcpyExecutable()),
+      devices,
+      packages,
     });
   }
 
@@ -73,27 +94,46 @@ const server = http.createServer(async (req, res) => {
     try {
       const body = await readJsonBody(req);
       const name = String(body.name || '').trim();
+      const platform = body.platform === 'mumu' ? 'mumu' : 'web';
       const url = String(body.url || '').trim();
-      if (!name || !/^https?:\/\/\S+/i.test(url)) {
-        return sendJson(res, 400, { error: 'Vui long nhap ten game va URL hop le (http:// hoac https://).' });
+      if (!name) {
+        return sendJson(res, 400, { error: 'Vui long nhap ten game.' });
+      }
+      if (platform === 'web' && !/^https?:\/\/\S+/i.test(url)) {
+        return sendJson(res, 400, { error: 'Game Web H5 can URL hop le (http:// hoac https://).' });
       }
       const games = loadGames();
-      const id =
+      const slugId =
         name
           .toLowerCase()
           .normalize('NFD')
           .replace(/[\u0300-\u036f]/g, '')
           .replace(/[^a-z0-9]+/g, '-')
           .replace(/^-|-$/g, '') || `game-${Date.now()}`;
-      const existing = games.find((g) => g.url === url || g.id === id);
-      if (existing) {
-        existing.name = name;
-        existing.url = url;
+      const id = body.id ? String(body.id) : slugId;
+      const updatedGame = normalizeGame({
+        id,
+        name,
+        platform,
+        url: platform === 'web' ? url : '',
+        adbDevice: body.adbDevice,
+        packageName: body.packageName,
+        orientation: body.orientation,
+        language: body.language,
+        allowDrag: body.allowDrag,
+        aiNotes: body.aiNotes,
+        giftcodeGuide: body.giftcodeGuide,
+      });
+
+      const idx = games.findIndex((g) => g.id === id || (!body.id && platform === 'web' && g.url === url));
+      if (idx >= 0) {
+        games[idx] = { ...games[idx], ...updatedGame, id: games[idx].id };
       } else {
-        games.push({ id, name, url });
+        games.push(updatedGame);
       }
-      saveGames(games);
-      return sendJson(res, 200, { games, selected: { id, name, url } });
+      const saved = saveGames(games);
+      const selected = saved.find((g) => g.id === updatedGame.id || (platform === 'web' && g.url === url)) || updatedGame;
+      return sendJson(res, 200, { games: saved, selected });
     } catch (err) {
       return sendJson(res, 400, { error: err.message });
     }
@@ -122,14 +162,26 @@ const server = http.createServer(async (req, res) => {
     try {
       const body = await readJsonBody(req);
       const envCfg = getEnvConfig();
-      if (!envCfg.apiKey) {
-        return sendJson(res, 400, { error: 'Chua co GEMINI_API_KEY trong file .env' });
+      if (envCfg.geminiApiKeys.length === 0 && envCfg.openaiApiKeys.length === 0) {
+        return sendJson(res, 400, { error: 'Chua co GEMINI_API_KEY hoac OPENAI_API_KEY trong file .env' });
       }
       const runCfg = {
         apiKey: envCfg.apiKey,
+        geminiApiKeys: envCfg.geminiApiKeys,
+        openaiApiKeys: envCfg.openaiApiKeys,
+        openaiModel: envCfg.openaiModel,
+        visionStrategy: body.visionStrategy || envCfg.visionStrategy,
         model: envCfg.model,
-        gameName: body.gameName || 'Game H5',
+        gameName: body.gameName || 'Game',
+        platform: body.platform === 'mumu' ? 'mumu' : 'web',
         gameUrl: body.gameUrl || envCfg.gameUrl,
+        adbPath: envCfg.adbPath,
+        adbDevice: String(body.adbDevice || '').trim(),
+        packageName: String(body.packageName || '').trim(),
+        orientation: body.orientation === 'landscape' ? 'landscape' : 'portrait',
+        language: ['vi', 'zh', 'en'].includes(body.language) ? body.language : 'vi',
+        allowDrag: Boolean(body.allowDrag),
+        aiNotes: String(body.aiNotes || '').trim(),
         durationSeconds: Number(body.durationSeconds || envCfg.durationMinutes * 60),
         targetLevel: envCfg.targetLevel,
         stepIntervalMs: envCfg.stepIntervalMs,
@@ -142,6 +194,62 @@ const server = http.createServer(async (req, res) => {
         console.error('[KKL Auto Error]', err);
       });
       return sendJson(res, 200, { ok: true });
+    } catch (err) {
+      return sendJson(res, 400, { error: err.message });
+    }
+  }
+
+  if (req.method === 'POST' && pathname === '/api/giftcode/start') {
+    try {
+      const body = await readJsonBody(req);
+      const envCfg = getEnvConfig();
+      if (envCfg.geminiApiKeys.length === 0 && envCfg.openaiApiKeys.length === 0) {
+        return sendJson(res, 400, { error: 'Chua co GEMINI_API_KEY hoac OPENAI_API_KEY trong file .env' });
+      }
+      const codes = String(body.codesText || '')
+        .split(/\r?\n/)
+        .map((c) => c.trim())
+        .filter(Boolean);
+      if (codes.length === 0) {
+        return sendJson(res, 400, { error: 'Vui long nhap it nhat 1 ma Giftcode (moi dong 1 ma).' });
+      }
+      const giftcodeGuide = String(body.giftcodeGuide || '').trim();
+      const gameId = String(body.gameId || '').trim();
+      if (gameId && giftcodeGuide) {
+        const games = loadGames();
+        const idx = games.findIndex((g) => g.id === gameId);
+        if (idx >= 0 && games[idx].giftcodeGuide !== giftcodeGuide) {
+          games[idx] = normalizeGame({ ...games[idx], giftcodeGuide });
+          saveGames(games);
+        }
+      }
+      const runCfg = {
+        apiKey: envCfg.apiKey,
+        geminiApiKeys: envCfg.geminiApiKeys,
+        openaiApiKeys: envCfg.openaiApiKeys,
+        openaiModel: envCfg.openaiModel,
+        visionStrategy: body.visionStrategy || envCfg.visionStrategy,
+        model: envCfg.model,
+        gameName: body.gameName || 'Game',
+        platform: body.platform === 'mumu' ? 'mumu' : 'web',
+        gameUrl: body.gameUrl || envCfg.gameUrl,
+        adbPath: envCfg.adbPath,
+        adbDevice: String(body.adbDevice || '').trim(),
+        packageName: String(body.packageName || '').trim(),
+        orientation: body.orientation === 'landscape' ? 'landscape' : 'portrait',
+        language: ['vi', 'zh', 'en'].includes(body.language) ? body.language : 'vi',
+        aiNotes: String(body.aiNotes || '').trim(),
+        giftcodeGuide,
+        codes,
+        codeDelayMs: Math.max(800, Math.min(10000, Number(body.codeDelayMs || 2200))),
+        maxRpm: body.maxRpm !== undefined ? Number(body.maxRpm) : envCfg.maxRpm,
+        browserChannel: envCfg.browserChannel,
+        skipLoginWait: Boolean(body.skipLoginWait),
+      };
+      runner.startGiftcode(runCfg).catch((err) => {
+        console.error('[KKL Giftcode Error]', err);
+      });
+      return sendJson(res, 200, { ok: true, count: codes.length });
     } catch (err) {
       return sendJson(res, 400, { error: err.message });
     }

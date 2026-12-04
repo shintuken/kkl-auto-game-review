@@ -2,11 +2,40 @@
   {
     "id": "than-ma-tu-tien",
     "name": "Thần Ma Tu Tiên",
-    "url": "https://play.choingay.vn/2100"
+    "platform": "web",
+    "url": "https://play.choingay.vn/2100",
+    "adbDevice": "",
+    "packageName": "",
+    "orientation": "portrait",
+    "language": "vi",
+    "allowDrag": false,
+    "aiNotes": "",
+    "giftcodeGuide": ""
   },
   {
     "id": "kiem-vu-phong-van",
     "name": "Kiếm Vũ Phong Vân",
-    "url": "https://play.choingay.vn/1046"
+    "platform": "web",
+    "url": "https://play.choingay.vn/1046",
+    "adbDevice": "",
+    "packageName": "",
+    "orientation": "portrait",
+    "language": "vi",
+    "allowDrag": false,
+    "aiNotes": "",
+    "giftcodeGuide": ""
+  },
+  {
+    "id": "chien-long-ky-oeg",
+    "name": "Chiến Long Kỵ OEG",
+    "platform": "mumu",
+    "url": "",
+    "adbDevice": "127.0.0.1:7555",
+    "packageName": "",
+    "orientation": "landscape",
+    "language": "vi",
+    "allowDrag": false,
+    "aiNotes": "1. Bảng Nhiệm Vụ ở BÊN TRÁI màn hình (ô \"Chính\" vàng). Thấy \"Đang treo máy\" hoặc \"Đang tìm đường\" thì giữ action=\"wait\".\n2. Hộp thoại có dòng đếm ngược (\"Xs sau bỏ qua\") mới là thoại NPC -> bấm bỏ qua ở góc dưới phải.\n3. Hộp thoại KHÔNG có đếm ngược bỏ qua (cô gái cầm bút lông + mũi tên vàng chỉ ra ngoài) là hướng dẫn bắt buộc -> KHÔNG bấm vào khung thoại, phải bấm đúng icon/nút đang phát sáng mà mũi tên vàng chĩa tới (VD icon BOSS, Phó Bản).\n4. Trong Tọa Kỵ / Sủng Vật: chữ \"Tăng Bậc (!)\" trên đỉnh bảng chỉ là tab tiêu đề (KHÔNG bấm). Hãy bấm nút sáng màu \"Tăng Cấp\" / \"Tăng Cấp Nhanh\" ở dưới hoặc đan có mũi tên xanh (↑) > 0.",
+    "giftcodeGuide": "Vào mục Sảnh Phúc Lợi -> Chọn Tab Mã Kích Hoạt -> Nhập mã code -> bấm Nhận Thưởng"
   }
 ]

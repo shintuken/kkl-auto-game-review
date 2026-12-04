@@ -27,40 +27,100 @@
       <div class="presets">
         <button type="button" class="preset-btn active" data-preset="newbie5">Tân Thủ Lv1 (5p)</button>
         <button type="button" class="preset-btn" data-preset="event3">Event &amp; Shop (3p)</button>
+        <button type="button" class="preset-btn" data-preset="giftcode">🎁 Nhập Code</button>
       </div>
 
       <div class="form-group">
         <label for="gameSelect">Chọn Game</label>
         <div class="game-picker-row">
           <select id="gameSelect"></select>
-          <button id="btnToggleAddGame" type="button" class="btn-mini">+ Thêm game</button>
+          <button id="btnToggleAddGame" type="button" class="btn-mini">+ Thêm</button>
+          <button id="btnEditGame" type="button" class="btn-mini" title="Sửa đặc tính & Note AI">✎ Sửa / Note</button>
           <button id="btnDeleteGame" type="button" class="btn-mini" title="Xóa game đang chọn">🗑</button>
         </div>
       </div>
 
       <div id="addGameBox" class="add-game-box hidden">
-        <input id="newGameName" type="text" placeholder="Tên game (VD: Kiếm Vũ Phong Vân)" />
+        <div id="gameEditorTitle" class="editor-title">Thêm game mới</div>
+        <div class="form-row">
+          <input id="newGameName" type="text" placeholder="Tên game (VD: Võ Lâm Ngang)" />
+          <select id="newGamePlatform">
+            <option value="web">Nền tảng: Web H5</option>
+            <option value="mumu">Nền tảng: Giả lập MuMu</option>
+          </select>
+        </div>
         <input id="newGameUrl" type="text" placeholder="URL game (https://...)" />
+        <div id="mumuEditorFields" class="mumu-fields hidden">
+          <div class="game-picker-row">
+            <input id="newGameAdbDevice" type="text" placeholder="Thiết bị ADB (để trống = tự dò MuMu)" />
+            <button id="btnDetectMuMu" type="button" class="btn-mini">🔍 Dò MuMu</button>
+          </div>
+          <div class="game-picker-row">
+            <input id="newGamePackage" type="text" list="mumuPackageList" placeholder="Package Name (tùy chọn, VD: com.game.abc)" />
+            <datalist id="mumuPackageList"></datalist>
+          </div>
+        </div>
+        <div class="form-row">
+          <select id="newGameOrientation">
+            <option value="portrait">Dọc 9:16 (AI 504×768)</option>
+            <option value="landscape">Ngang 16:9 (AI 768×432)</option>
+          </select>
+          <select id="newGameLang">
+            <option value="vi">Ngôn ngữ: Tiếng Việt</option>
+            <option value="zh">Ngôn ngữ: Tiếng Trung</option>
+            <option value="en">Ngôn ngữ: Tiếng Anh</option>
+          </select>
+        </div>
+        <label class="checkbox-inline">
+          <input id="newGameAllowDrag" type="checkbox" />
+          <span>Game có thao tác kéo thả (Drag &amp; Drop)</span>
+        </label>
+        <textarea id="newGameNotes" rows="3" placeholder="Note đặc tính riêng cho AI (VD: Thanh nhiệm vụ nằm góc trên trái; Bấm bỏ qua góc phải; Không mở Đấu trường trước Lv.15...)"></textarea>
+        <textarea id="newGameGiftcodeGuide" rows="2" placeholder="Note hướng dẫn vào chỗ nhập code (tùy chọn, VD: Sảnh Phúc Lợi -> Mã Kích Hoạt -> nhập code -> Nhận Thưởng)"></textarea>
         <div class="add-game-actions">
-          <button id="btnSaveNewGame" type="button" class="btn-mini btn-save-game">Lưu game</button>
+          <button id="btnSaveNewGame" type="button" class="btn-mini btn-save-game">Lưu hồ sơ game</button>
           <button id="btnCancelNewGame" type="button" class="btn-mini">Hủy</button>
         </div>
       </div>
 
-      <div class="form-group">
+      <div id="urlGroup" class="form-group">
         <label for="gameUrl">URL Game</label>
         <input id="gameUrl" type="text" placeholder="https://play.choingay.vn/2100" />
       </div>
 
+      <div id="mumuStatusGroup" class="mumu-status-box hidden">
+        <div class="mumu-status-top">
+          <span id="mumuStatusText">Chưa kiểm tra kết nối MuMu</span>
+          <button id="btnCheckMuMuMain" type="button" class="btn-mini">🔍 Kiểm tra MuMu</button>
+        </div>
+      </div>
+
+      <div id="gameProfileSummary" class="profile-summary">Dọc 9:16 · Tiếng Việt · Chưa có Note riêng</div>
+
       <div class="form-row">
-        <div class="form-group">
+        <div id="durationGroup" class="form-group">
           <label for="durationMin">Thời lượng (phút)</label>
           <input id="durationMin" type="number" min="1" max="60" value="5" />
         </div>
+        <div id="giftcodeDelayGroup" class="form-group hidden">
+          <label for="giftcodeDelaySec">Chờ mỗi mã (giây)</label>
+          <input id="giftcodeDelaySec" type="number" min="1" max="10" step="0.5" value="2.2" />
+        </div>
         <div class="form-group">
           <label for="maxRpm">Max RPM</label>
-          <input id="maxRpm" type="number" min="0" max="120" value="13" />
+          <input id="maxRpm" type="number" min="0" max="120" value="15" />
         </div>
+      </div>
+
+      <div class="form-group">
+        <label for="visionStrategy">Nguồn AI Vision &amp; Chia tải</label>
+        <select id="visionStrategy">
+          <option value="auto_fallback">Tự xoay Key/Lite Gemini + Dự phòng GPT</option>
+          <option value="round_robin">Chia đôi tải Gemini ↔ GPT</option>
+          <option value="gemini_only">Chỉ Gemini (Xoay Key &amp; 3.5/3.1 Lite)</option>
+          <option value="openai_only">Chỉ OpenAI GPT</option>
+        </select>
+        <div id="rpdEstimateHint" class="profile-summary">Đang kiểm tra cấu hình API Key...</div>
       </div>
 
       <label class="checkbox-inline">
@@ -68,12 +128,31 @@
         <span>Tự chạy luôn sau 3.5s (nếu đã đăng nhập sẵn trong profile)</span>
       </label>
 
-      <div class="section-head">
-        <span>THỨ TỰ ƯU TIÊN (Tick &amp; Kéo thả)</span>
-        <small>Lớp NPC hướng dẫn luôn ưu tiên #0</small>
+      <div id="autoplayModulesSection">
+        <div class="section-head">
+          <span>THỨ TỰ ƯU TIÊN (Tick &amp; Kéo thả)</span>
+          <small>Lớp NPC hướng dẫn luôn ưu tiên #0</small>
+        </div>
+
+        <div id="moduleList" class="module-list"></div>
       </div>
 
-      <div id="moduleList" class="module-list"></div>
+      <div id="giftcodePanel" class="giftcode-panel hidden">
+        <div class="giftcode-tip">
+          <strong>Chế độ 1 lần — Siêu tiết kiệm Token:</strong> AI chỉ dùng Vision để mở tới màn hình nhập code, sau đó tự động dán từng dòng bên dưới &amp; bấm Nhận thưởng rồi tự dừng.
+        </div>
+        <div class="form-group">
+          <label for="giftcodeGuide">1. Note hướng dẫn thao tác vào chỗ nhập code</label>
+          <textarea id="giftcodeGuide" rows="3" placeholder="VD: Icon Sảnh Phúc Lợi -> Icon Mã Kích Hoạt -> nhập code vào ô text -> Bấm Nhận Thưởng"></textarea>
+        </div>
+        <div class="form-group">
+          <div class="giftcode-list-head">
+            <label for="giftcodeList">2. Danh sách Giftcode (mỗi dòng 1 mã)</label>
+            <span id="giftcodeCountBadge" class="code-count-badge">0 mã</span>
+          </div>
+          <textarea id="giftcodeList" rows="7" placeholder="SVIP666&#10;VIP888&#10;TANTHU2026"></textarea>
+        </div>
+      </div>
 
       <div id="loginBanner" class="login-banner hidden">
         <span>Trình duyệt game đã mở. Hãy đăng nhập (nếu cần) tới màn hình <strong>Bắt đầu game</strong> rồi bấm nút dưới:</span>
@@ -102,9 +181,9 @@
           <span class="kpi-label">Cấp độ</span>
           <strong id="kpiLevel" class="kpi-val">Lv.-</strong>
         </div>
-        <div class="kpi-card">
+        <div id="rpmCard" class="kpi-card kpi-rpm-ok">
           <span class="kpi-label">RPM &amp; Token</span>
-          <strong id="kpiRpmTok" class="kpi-val">0/13 | 0 Tok</strong>
+          <strong id="kpiRpmTok" class="kpi-val accent-green">0/13 | 0 Tok</strong>
         </div>
       </div>
 
