@@ -731,12 +731,12 @@ export class KklAutoRunner extends EventEmitter {
           });
 
           const isLoadingWait = lastDecisionState === 'loading';
-          const maxWaitSkips = isLoadingWait ? 10 : 4;
+          const maxWaitSkips = isLoadingWait ? 10 : 6;
           if (
             lastActionWasWait &&
             (!isRoguelikeMode || isLoadingWait) &&
             mae !== null &&
-            mae < 11.5 &&
+            mae < 12.5 &&
             consecutiveSkips < maxWaitSkips
           ) {
             skippedCalls += 1;
@@ -942,6 +942,7 @@ export class KklAutoRunner extends EventEmitter {
           let holdMsUsed = null;
           let burstUsed = 1;
           const minY = isMuMu ? 5 : Math.round(viewport.height * 0.055);
+          const isRoomExitIntent = /exit|congratulations|cửa|cầu|rương|hộp|cứu trợ|vật phẩm|nâng cấp|box|chest|宝箱|补给/i.test(decision.reason || '');
 
           if (isMuMu && decision.action === 'back') {
             lastActionWasWait = false;
@@ -953,17 +954,17 @@ export class KklAutoRunner extends EventEmitter {
           ) {
             lastActionWasWait = false;
             let reqDir = directionToVector(decision.move_dir).label;
-            const isRoomExitIntent = /exit|congratulations|cửa|cầu|rương|hộp|cứu trợ|vật phẩm|nâng cấp|box|chest|宝箱|补给/i.test(decision.reason || '');
             if (upStreak >= 2 && /^up/.test(reqDir) && decision.state === 'combat' && !isRoomExitIntent) {
               const retreatDirs = ['down_left', 'down_right', 'left', 'right'];
               reqDir = retreatDirs[step % retreatDirs.length];
               decision.reason = `[Chống lao vào Boss: đổi ${decision.move_dir} -> ${reqDir}] ${decision.reason || ''}`.trim();
             }
+            const reqHoldMs = decision.hold_ms || (decision.state === 'combat' ? 500 : 550);
             const moved = await this.executeMoveDirection({
               moveDir: reqDir,
               xNorm: decision.x_norm,
               yNorm: decision.y_norm,
-              holdMs: decision.hold_ms || 550,
+              holdMs: reqHoldMs,
               lastJoystickNorm,
               viewport,
               minY,
@@ -999,10 +1000,10 @@ export class KklAutoRunner extends EventEmitter {
             pixelY = fromPt.y;
             toPixelX = toPt.x;
             toPixelY = toPt.y;
-            holdMsUsed = Math.max(
-              80,
-              Math.min(1800, Number(decision.hold_ms ?? (decision.state === 'combat' || isRoguelikeMode ? 550 : 180)))
+            const rawDragHold = Number(
+              decision.hold_ms ?? (decision.state === 'combat' || isRoguelikeMode ? 480 : 180)
             );
+            holdMsUsed = Math.max(80, Math.min(1800, rawDragHold));
             moveDirUsed = inferDirectionLabel(toPixelX - pixelX, toPixelY - pixelY);
             if (decision.state === 'combat' && decision.y_norm >= 550) {
               lastJoystickNorm = { x: decision.x_norm, y: decision.y_norm };
@@ -1102,7 +1103,7 @@ export class KklAutoRunner extends EventEmitter {
               moveDir: nudgeDir,
               xNorm: null,
               yNorm: null,
-              holdMs: 500,
+              holdMs: 480,
               lastJoystickNorm,
               viewport,
               minY,
@@ -1178,11 +1179,11 @@ export class KklAutoRunner extends EventEmitter {
           if (decision.action === 'wait') {
             if (isRoguelikeMode && decision.state !== 'loading') {
               lastActionWasWait = false;
-              await sleep(300);
+              await sleep(250);
             } else {
               const woke = await this.smartWaitDuringCombat(
                 getGrayForWakeup,
-                decision.state === 'loading' ? 3500 : Math.max(stepIntervalMs, 2200),
+                decision.state === 'loading' ? 3500 : Math.max(stepIntervalMs, 2600),
                 grayBuf,
                 runEndMs,
                 orientation,
@@ -1192,7 +1193,8 @@ export class KklAutoRunner extends EventEmitter {
             }
           } else {
             let delayMs = Math.min(stepIntervalMs, 800);
-            if (decision.action === 'move' || (decision.action === 'drag' && decision.state === 'combat')) delayMs = 0;
+            if (decision.action === 'move' || (decision.action === 'drag' && decision.state === 'combat')) delayMs = 100;
+            else if (decision.state === 'combat') delayMs = isRoguelikeMode ? 120 : 400;
             else if (decision.state === 'upgrade_red_dot' || decision.state === 'upgrade') delayMs = 220;
             else if (decision.state === 'tutorial_ring' || decision.state === 'quest_bar' || decision.state === 'dialogue') delayMs = 420;
             else if (['side_quest', 'quest_blocked', 'red_dot_done', 'event_claim', 'scout_shop'].includes(decision.state)) delayMs = 550;
@@ -1435,7 +1437,7 @@ export class KklAutoRunner extends EventEmitter {
   }) {
     const vec = directionToVector(moveDir);
     if (!vec) return null;
-    const clampedHold = Math.max(250, Math.min(1800, Number(holdMs || 800)));
+    const clampedHold = Math.max(160, Math.min(1800, Number(holdMs || 500)));
     const hasValidJoyCenter =
       typeof xNorm === 'number' &&
       typeof yNorm === 'number' &&
@@ -1475,7 +1477,7 @@ export class KklAutoRunner extends EventEmitter {
       await this.activePage.mouse.move(x1, y1);
       await this.activePage.mouse.down();
       try {
-        await this.activePage.mouse.move(x2, y2, { steps: 8 });
+        await this.activePage.mouse.move(x2, y2, { steps: 4 });
         const endAt = Date.now() + dur;
         while (!this.stopRequested && Date.now() < endAt) {
           await sleep(Math.min(100, Math.max(10, endAt - Date.now())));

@@ -8,24 +8,40 @@ let activePreset = 'autoplay';
 let renderedFeedbackKey = null;
 const DURATION_STORAGE_KEY = 'kkl_duration_min';
 const MAX_RPM_STORAGE_KEY = 'kkl_max_rpm';
+const MAX_RPM_ENV_SYNC_KEY = 'kkl_env_max_rpm';
 let envApiSummary = { geminiKeysCount: 1, openaiKeysCount: 0, openaiModel: 'gpt-4.1-mini' };
 
 const el = (id) => document.getElementById(id);
 
+function formatRpmBadge(cur, maxVal, includeCur = true) {
+  const isPaidTier = maxVal === 0 || maxVal > 15;
+  const label = isPaidTier ? 'Tier 1 / High RPM' : 'Free Tier Safe';
+  const maxStr = maxVal === 0 ? '∞' : String(maxVal);
+  return includeCur ? `${label}: ${cur}/${maxStr} RPM` : `${label}: ${maxStr} RPM`;
+}
+
 function updateRpdHint() {
   const hint = el('rpdEstimateHint');
   if (!hint) return;
-  const rpm = Math.max(1, Number(el('maxRpm')?.value || 15));
+  const rpm = getMaxRpm();
   const strat = el('visionStrategy')?.value || 'auto_fallback';
   const gCount = envApiSummary.geminiKeysCount || 0;
   const oCount = envApiSummary.openaiKeysCount || 0;
-  const approxRpd = gCount * 1000;
-  const effectiveRpm = strat === 'round_robin' && gCount > 0 && oCount > 0 ? rpm * 0.5 : rpm;
-  const estMinutes = approxRpd > 0 ? Math.round((approxRpd / Math.max(1, effectiveRpm * 0.78))) : 0;
+  const isPaidOrHighRpm = rpm === 0 || rpm > 15;
   const parts = [];
-  parts.push(gCount > 0 ? `${gCount} Gemini Key (~${approxRpd.toLocaleString()} RPD)` : '0 Gemini Key');
+  if (gCount > 0) {
+    parts.push(
+      isPaidOrHighRpm
+        ? `${gCount} Gemini Key (Paid / High RPM: ${rpm === 0 ? 'Không giới hạn' : `${rpm} RPM`})`
+        : `${gCount} Gemini Key (~${(gCount * 1000).toLocaleString()} RPD)`
+    );
+  } else {
+    parts.push('0 Gemini Key');
+  }
   if (oCount > 0) parts.push(`OpenAI (${envApiSummary.openaiModel})`);
-  if (gCount > 0 && strat !== 'openai_only') {
+  if (gCount > 0 && strat !== 'openai_only' && !isPaidOrHighRpm) {
+    const effectiveRpm = strat === 'round_robin' && gCount > 0 && oCount > 0 ? Math.max(1, rpm) * 0.5 : Math.max(1, rpm);
+    const estMinutes = Math.round((gCount * 1000) / Math.max(1, effectiveRpm * 0.78));
     parts.push(`Ước tính chạy ~${estMinutes}p/ngày ở ${rpm} RPM`);
   }
   hint.textContent = parts.join(' · ');
@@ -160,9 +176,16 @@ async function fetchInitialConfig() {
   const initialMin = Number.isFinite(savedDuration) && savedDuration >= 1 ? savedDuration : cfg.durationMinutes || 5;
   el('durationMin').value = initialMin;
 
+  const envMaxRpm = cfg.maxRpm ?? 15;
+  const lastEnvMaxRpm = localStorage.getItem(MAX_RPM_ENV_SYNC_KEY);
+  const envChanged = lastEnvMaxRpm !== String(envMaxRpm);
+  if (envChanged) {
+    localStorage.setItem(MAX_RPM_ENV_SYNC_KEY, String(envMaxRpm));
+    localStorage.setItem(MAX_RPM_STORAGE_KEY, String(envMaxRpm));
+  }
   const savedMaxRpmRaw = localStorage.getItem(MAX_RPM_STORAGE_KEY);
   const savedMaxRpm = savedMaxRpmRaw !== null && savedMaxRpmRaw !== '' ? Number(savedMaxRpmRaw) : NaN;
-  const initialMaxRpm = Number.isFinite(savedMaxRpm) && savedMaxRpm >= 0 ? savedMaxRpm : cfg.maxRpm ?? 15;
+  const initialMaxRpm = Number.isFinite(savedMaxRpm) && savedMaxRpm >= 0 ? savedMaxRpm : envMaxRpm;
   el('maxRpm').value = initialMaxRpm;
 
   syncIdlePreviewMetrics();
@@ -191,8 +214,8 @@ function syncIdlePreviewMetrics() {
     const targetSec = Math.round(getDurationMinutes() * 60);
     const maxRpmVal = getMaxRpm();
     if (el('kpiTime')) el('kpiTime').textContent = `00:00 / ${formatSec(targetSec)}`;
-    if (el('kpiRpmTok')) el('kpiRpmTok').textContent = `0/${maxRpmVal} | 0 Tok`;
-    if (el('rpmPill')) el('rpmPill').textContent = `Free Tier Safe: 0/${maxRpmVal} RPM`;
+    if (el('kpiRpmTok')) el('kpiRpmTok').textContent = `0/${maxRpmVal === 0 ? '∞' : maxRpmVal} | 0 Tok`;
+    if (el('rpmPill')) el('rpmPill').textContent = formatRpmBadge(0, maxRpmVal, true);
   }
 }
 
@@ -373,7 +396,7 @@ function renderState(s) {
   }
 
   const rpmPill = el('rpmPill');
-  rpmPill.textContent = `Free Tier Safe: ${rpmCur}/${rpmMax} RPM`;
+  rpmPill.textContent = formatRpmBadge(rpmCur, rpmMax, true);
   rpmPill.className = `pill ${isAtRpmLimit ? 'pill-red' : 'pill-green'}`;
 
   const active = ['waiting_login', 'running', 'paused', 'stopping'].includes(s.status);

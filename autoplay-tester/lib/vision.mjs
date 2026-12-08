@@ -99,46 +99,34 @@ function describeModuleRule(mod, rank, elapsedSec, durationSeconds, isRoguelikeM
   const opts = mod.options || {};
   switch (mod.id) {
     case 'main_quest':
-      return `[ƯU TIÊN #${rank} - NHIỆM VỤ CHÍNH TUYẾN]:
-   - Tìm thanh "Chính Tuyến" / ô "Nhiệm vụ" chính (thường ở giữa dưới hoặc góc trên trái tùy game).
-   - Nếu thấy thông báo "vượt ải", "đạt ải", "đạt level/cấp XX mở", "chưa mở khóa" -> đặt state="quest_blocked" để nhường sang ưu tiên tiếp theo.
-   - Nếu có "(Hoàn thành)" hoặc nhân vật đứng yên ở màn chính -> state="quest_bar", click chính giữa thanh/ô nhiệm vụ chính đó.${
-     isRoguelikeMode
-       ? ' Khi đang trong trận chiến Roguelike có joystick -> KHÔNG trả action="wait" để đứng yên; hãy dùng action="move" hoặc "drag" điều khiển joystick di chuyển né skill/quái!'
-       : ' Đang auto-đánh -> state="combat", action="wait".'
-   }`;
+      return `#${rank} CHÍNH TUYẾN: Tìm ô/thanh "Chính Tuyến"/"Nhiệm vụ". Thấy "vượt ải/đạt cấp XX/chưa mở" -> state="quest_blocked". Đứng yên hoặc "(Hoàn thành)" -> state="quest_bar", click giữa thanh.${
+        isRoguelikeMode
+          ? ' Trong trận Roguelike có joystick -> dùng move/drag né, KHÔNG wait.'
+          : ' Đang auto-đánh -> state="combat", action="wait".'
+      }`;
 
     case 'upgrade_power': {
       const burstRule = opts.burstRedDot !== false
-        ? `CHỈ đặt state="upgrade_red_dot", repeat_clicks=5 cho NÚT HÀNH ĐỘNG nâng cấp thật ở PHẦN DƯỚI bảng / dưới nguyên liệu (VD: "Tăng Cấp", "Tăng Cấp Nhanh", "Cường Hóa", "Bồi Dưỡng Nhanh", "Kích Hoạt", "Đột Phá") khi nút sáng màu và còn nguyên liệu (>0), KỂ CẢ khi nút đó KHÔNG gắn chấm đỏ!`
-        : `Bấm từng phát 1 (repeat_clicks=1) cho mọi nút nâng cấp thật ở phần dưới bảng.`;
+        ? 'Nút hành động thật ở dưới ("Tăng Cấp/Nhanh","Cường Hóa","Kích Hoạt","Đột Phá") còn NL(>0) -> state="upgrade_red_dot", repeat_clicks=5.'
+        : 'Nút nâng cấp dưới bảng -> repeat_clicks=1.';
       const equipRule = opts.includeQuickEquip
-        ? `Nút "Mặc nhanh" chỉ bấm 1 lần (state="upgrade", repeat_clicks=1).`
-        : `TUYỆT ĐỐI KHÔNG bấm nút "Mặc nhanh" nếu không có vòng vàng NPC; cũng không dùng repeat_clicks>1 cho tab điều hướng.`;
-      return `[ƯU TIÊN #${rank} - NÂNG CẤP TÀI NGUYÊN & LỰC CHIẾN]:
-   - Ngoài màn chính: tìm icon có CHẤM ĐỎ / dấu (!) (Nhân Vật, Rèn, Kỹ Năng, Tọa Kỵ, Sủng Vật, Thêm...) -> state="upgrade", mở vào (tránh bấm lại icon vừa thoát).
-   - PHÂN BIỆT TAB BÁO HIỆU vs NÚT BẤM THẬT: Ô/tab nằm ở ĐỈNH BẢNG hoặc thanh tab bên cạnh có dấu chấm đỏ / (!) (VD: tab "Tăng Bậc (!)", "Tọa Kỵ (!)" đang được chọn sáng sẵn) CHỈ LÀ TIÊU ĐỀ BÁO CÒN ĐỒ NÂNG BÊN TRONG, KHÔNG PHẢI NÚT NÂNG CẤP -> CẤM bấm lặp lại vào tiêu đề tab đang mở sẵn! Hãy nhìn xuống PHÍA DƯỚI bảng để bấm nút hành động thật ("Tăng Cấp", "Tăng Cấp Nhanh", "Cường Hóa"...) hoặc icon đan/vật phẩm có MŨI TÊN XANH (↑) còn số lượng (>0). Nếu nguyên liệu ghi 0 hoặc nút xám -> bỏ qua không bấm.
-   - Bên trong tính năng: ${burstRule} ${equipRule}
-   - Hết nguyên liệu / nút hành động đều xám / không nâng được nữa -> ĐẶT state="upgrade" và bấm ĐÚNG TỌA ĐỘ nút X / Trở về thoát ra tìm mục khác. Ngoài màn chính hết sạch chấm đỏ -> state="red_dot_done".`;
+        ? '"Mặc nhanh": 1 lần (state="upgrade", repeat_clicks=1).'
+        : 'Không bấm "Mặc nhanh" nếu thiếu vòng vàng; không repeat>1 cho tab.';
+      return `#${rank} NÂNG CẤP: Ngoài màn chính mở icon chấm đỏ/(!) -> state="upgrade". Tab tiêu đề (!) đang chọn sáng CHỈ là báo hiệu, CẤM bấm lặp! Nhìn dưới bảng tìm nút hành động thật hoặc đan mũi tên xanh (↑)>0. ${burstRule} ${equipRule} Hết NL/nút xám -> bấm X/Trở về (state="upgrade"). Hết sạch chấm đỏ ngoài màn chính -> state="red_dot_done".`;
     }
 
     case 'dungeon_boss':
-      return `[ƯU TIÊN #${rank} - PHÓ BẢN & SĂN BOSS]:
-   - Tìm & mở mục Phó bản, Boss đơn, Tháp vượt ải, Đấu trường PVP có lượt/chấm đỏ -> state="side_quest".
-   - Bên trong: bấm Khiêu chiến / Quét nhanh / Nhận thưởng; đánh xong bấm Thoát / Trở về / X về màn chính.`;
+      return `#${rank} PHÓ BẢN/BOSS: Mở Phó bản/Boss/Tháp/PVP có lượt/chấm đỏ -> state="side_quest". Bấm Khiêu chiến/Quét nhanh/Nhận; xong bấm Thoát/X.`;
 
     case 'claim_events':
-      return `[ƯU TIÊN #${rank} - NHẬN THƯỞNG EVENT & PHÚC LỢI]:
-   - Tìm chấm đỏ ở Phúc Lợi, Điểm danh, Quà đăng nhập, Thư, Thành tựu, Sự kiện -> state="event_claim", bấm "Nhận" / "Nhận miễn phí".
-   - Nếu bấm mở sang màn thanh toán tiền thật/QR/gói VNĐ -> bấm X / Quay lại đóng ngay!`;
+      return `#${rank} EVENT/PHÚC LỢI: Mở chấm đỏ Phúc Lợi/Điểm danh/Thư/Thành tựu/Sự kiện -> state="event_claim", bấm "Nhận"/"Nhận miễn phí". Gặp thanh toán/VNĐ/QR -> bấm X ngay.`;
 
     case 'scout_shop': {
       const nearEnd = durationSeconds - elapsedSec <= 90;
       if (opts.lastMinutesOnly && !nearEnd) {
-        return `[ƯU TIÊN #${rank} - KHẢO SÁT SHOP (CHỜ CUỐI PHIÊN)]: Chưa tới 90s cuối, tạm chưa mở Shop.`;
+        return `#${rank} SHOP (CHỜ 90s CUỐI): Chưa tới 90s cuối, chưa mở Shop.`;
       }
-      return `[ƯU TIÊN #${rank} - KHẢO SÁT SHOP & MONETIZATION (CHỤP REVIEW)]:
-   - Mở các mục Shop / Cửa hàng / Thẻ tháng / Gói tân thủ / Quỹ / Nút xem QC (IAA) để ghi hình (KHÔNG xác nhận mua/thanh toán tiền thật), xem xong bấm X qua mục khác -> state="scout_shop".`;
+      return `#${rank} SHOP/IAA: Mở Shop/Thẻ tháng/Gói tân thủ/QC để ghi hình (KHÔNG mua tiền thật), xong bấm X -> state="scout_shop".`;
     }
 
     default:
@@ -146,7 +134,38 @@ function describeModuleRule(mod, rank, elapsedSec, durationSeconds, isRoguelikeM
   }
 }
 
-export function buildDynamicPrompt({
+function compactLearnedNotes(rawNotes, maxChars = 700) {
+  const lines = String(rawNotes || '')
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean);
+  if (lines.length === 0) return '';
+
+  const seenRules = new Set();
+  const prioritized = [];
+  const normal = [];
+  for (const line of lines) {
+    const arrowIdx = line.indexOf('=>');
+    const core = (arrowIdx >= 0 ? line.slice(arrowIdx + 2) : line).replace(/^[-•*\s]+/, '').trim();
+    const key = core.toLowerCase();
+    if (!core || seenRules.has(key)) continue;
+    seenRules.add(key);
+    const shortLine = arrowIdx >= 0 ? `- ${core}` : line;
+    if (/QA hướng dẫn thêm/i.test(line)) prioritized.push(shortLine);
+    else normal.push(shortLine);
+  }
+
+  const out = [];
+  let totalLen = 0;
+  for (const item of [...prioritized, ...normal]) {
+    if (totalLen + item.length + 1 > maxChars && out.length > 0) break;
+    out.push(item);
+    totalLen += item.length + 1;
+  }
+  return out.join('\n');
+}
+
+export function buildDynamicPromptParts({
   gameName,
   platform = 'web',
   orientation = 'portrait',
@@ -184,23 +203,13 @@ export function buildDynamicPrompt({
       ? enabledModules
           .map((m, idx) => describeModuleRule(m, idx + 1, elapsedSec, durationSeconds, isRoguelikeMode))
           .join('\n')
-      : `[ƯU TIÊN #1]: Chỉ làm theo vòng vàng hướng dẫn NPC và đóng popup nạp tiền.`;
+      : '#1: Làm theo vòng vàng NPC và đóng popup nạp tiền.';
 
   const disabledNotes = [];
-  if (!upgradeEnabled) {
-    disabledNotes.push(
-      '- MỤC NÂNG CẤP TÀI NGUYÊN ĐANG TẮT: CẤM tự ý mở Nhân Vật, Rèn, Kỹ Năng, Sủng, Thú cưỡi, Đồng hành hay bấm chấm đỏ nâng cấp! (Nếu đang lỡ ở trong màn nâng cấp mà không có vòng vàng NPC thì bấm Trở về/X thoát ra ngay).'
-    );
-  }
-  if (!dungeonEnabled) {
-    disabledNotes.push('- MỤC PHÓ BẢN & BOSS ĐANG TẮT: CẤM tự ý mở Phó bản, Săn Boss, Đấu trường.');
-  }
-  if (!eventEnabled) {
-    disabledNotes.push('- MỤC NHẬN THƯỞNG EVENT ĐANG TẮT: CẤM tự ý mở Phúc lợi, Điểm danh, Sự kiện, Thư.');
-  }
-  if (!mainQuestEnabled) {
-    disabledNotes.push('- MỤC NHIỆM VỤ CHÍNH ĐANG TẮT: CẤM bấm thanh Chính Tuyến.');
-  }
+  if (!upgradeEnabled) disabledNotes.push('- CẤM tự mở nâng cấp/chấm đỏ tài nguyên (nếu lỡ vào không có vòng vàng thì bấm X thoát).');
+  if (!dungeonEnabled) disabledNotes.push('- CẤM tự mở Phó bản/Boss/Đấu trường.');
+  if (!eventEnabled) disabledNotes.push('- CẤM tự mở Phúc lợi/Điểm danh/Sự kiện/Thư.');
+  if (!mainQuestEnabled) disabledNotes.push('- CẤM bấm thanh Chính Tuyến.');
 
   const allowedStates = [
     'tutorial_ring',
@@ -218,79 +227,69 @@ export function buildDynamicPrompt({
     'unknown',
   ].join('|');
 
-  const tutorialRingExtra = upgradeEnabled
-    ? ' (nếu vòng vàng chỉ nút nâng cấp có chấm đỏ góc nút -> state="upgrade_red_dot", repeat_clicks=5)'
-    : '';
-
+  const tutorialRingExtra = upgradeEnabled ? ' (nút nâng cấp có chấm đỏ -> state="upgrade_red_dot", repeat_clicks=5)' : '';
   const langHint =
     language === 'zh'
-      ? 'Ngôn ngữ game là Tiếng Trung (chú ý nút 開始遊戲/开始游戏/开战/挑戰/挑战/任務/任务/領取/领取/跳過/跳过/選擇/选择/一鍵裝備; tránh nạp tiền 儲值/充值/首充/購買/购买).'
+      ? 'Tiếng Trung (開始遊戲/开战/挑戰/任務/領取/跳過/選擇/一鍵裝備; tránh 儲值/充值/首充/購買).'
       : language === 'en'
-      ? 'Ngôn ngữ game là Tiếng Anh (Start/Quest/Battle/Claim/Skip/Equip; tránh Purchase/Top-up/Shop buy).'
-      : 'Ngôn ngữ game là Tiếng Việt.';
+      ? 'Tiếng Anh (Start/Quest/Battle/Claim/Skip/Equip; tránh Purchase/Top-up).'
+      : 'Tiếng Việt.';
 
   const dragHint = canDragOrMove
     ? isRoguelikeMode
       ? [
-          'ĐIỀU KHIỂN DI CHUYỂN & VÒNG LẶP 1 MÀN ROGUELIKE:',
-          '- ĐIỀU KHIỂN JOYSTICK: Thấy joystick ảo tròn / 4 mũi tên (thường ở vùng dưới giữa màn hình, VD x_norm≈500, y_norm≈790) hoặc cần di chuyển:',
-          '  + Dùng action="move", đặt "move_dir" ("up"|"down"|"left"|"right"|"up_left"|"up_right"|"down_left"|"down_right"), điền x_norm/y_norm = TÂM joystick (nếu thấy), và "hold_ms" (450..750 khi né đạn; 900..1100 khi đi hết phòng qua EXIT).',
-          '  + Hoặc action="drag" với x_norm/y_norm = tâm joystick, to_x_norm/to_y_norm = lệch ~130 đơn vị, hold_ms=550.',
-          '- NGUYÊN TẮC SINH TỒN SỐ 1 (GIỮ KHOẢNG CÁCH, CẤM LAO VÀO BOSS/QUÁI):',
-          '  + Nhân vật TỰ BẮN TẦM XA — KHÔNG cần chạy lại gần quái/Boss! Đụng thân Boss hoặc quái sẽ tụt máu rất nhanh.',
-          '  + Quái & Boss (kể cả Boss Slime tím khổng lồ, quái có thanh máu hoặc đạn bay) luôn ở NỬA TRÊN / GIỮA sân. Khi thấy BẤT KỲ quái, Boss, thanh máu hay đạn bay nào trên màn hình: TUYỆT ĐỐI KHÔNG chọn "up" đâm thẳng lên trên!',
-          '  + Luôn giữ nhân vật ở NỬA DƯỚI sân: ưu tiên chạy ngang hoặc lùi chéo xuống ("left", "right", "down_left", "down_right", "down") để né đạn và giữ khoảng cách an toàn. Nếu đang đứng sát Boss hoặc giữa sân -> lập tức chạy "down" / "down_left" / "down_right" lùi xuống dưới!',
-          '- KÍCH HOẠT ĐẦU MÀN (CHỈ 1 LẦN): Chỉ nhích chéo nhẹ ("up_left" hoặc "up_right", hold_ms=400) KHI nhân vật vừa mới vào tầng đứng yên trên bục xanh và CHƯA thấy quái/Boss/đạn. Nếu bước trước đã di chuyển rồi thì KHÔNG lặp lại bước này.',
-          '- GIAI ĐOẠN 2 (POPUP QUÁI MỚI): Hiện bảng cảnh báo tạm dừng trận (VD ">>> 新怪出现 <<<") -> state="popup", action="click" đóng ngay.',
-          '- GIAI ĐOẠN 3 (NHẶT CẦU TÍM / HỘP CỨU TRỢ XANH-VÀNG — KHI KHÔNG CÓ QUÁI/BOSS): Khi đã sạch quái (không còn thanh máu Boss/quái hay đạn bay) mà thấy hộp/rương cứu trợ (hộp màu vàng hoặc xanh, thường có vòng tròn sáng dưới đất hoặc chữ đếm ngược kiểu "00:xx后消失") HOẶC cầu tím phát sáng -> dùng action="move" hướng thẳng về phía hộp cứu trợ / vòng sáng / cầu đó ("up", "up_left", "up_right", "left", "right", "down_left", "down_right", hold_ms=900) để nhân vật tự chạy vào nhặt! (Lưu ý: không nhầm Boss tím hoặc đạn tím là cầu nâng cấp).',
-          '- GIAI ĐOẠN 4 (CHỌN 1 TRONG 3 THẺ KỸ NĂNG): Mở bảng 3 thẻ (VD "点击使用星辉石强化一个技能") -> dừng chạy, action="click" chọn 1 thẻ (ưu tiên nhãn "最多玩家选择", tránh bấm "刷新").',
-          '- GIAI ĐOẠN 5 (QUA CỬA EXIT): Khi thấy chữ "CONGRATULATIONS" và cửa "EXIT" phát sáng phía trên (sạch quái) -> action="move", move_dir="up" (hold_ms=1100) vào cửa EXIT.',
-          '- GIAI ĐOẠN 6 (CHUYỂN TẦNG): Màn đen vòng xoay loading -> state="loading", action="wait".',
+          'ROGUELIKE/JOYSTICK:',
+          '- Joystick dưới màn hình: action="move", move_dir("up"|"down"|"left"|"right"|"up_left"|"up_right"|"down_left"|"down_right"), x_norm/y_norm=tâm joystick, hold_ms(450..650 né đạn; 900..1100 qua EXIT/nhặt hộp); hoặc action="drag"(lệch ~130, hold_ms=480).',
+          '- SINH TỒN: Nhân vật tự bắn xa. CẤM chọn "up" khi thấy quái/Boss/đạn/thanh máu! Giữ nửa dưới sân: chạy ngang/lùi ("left","right","down_left","down_right","down").',
+          '- Đầu tầng mới đứng yên trên bục xanh chưa có quái/đạn: nhích chéo nhẹ 1 lần ("up_left"/"up_right",400).',
+          '- Popup quái mới (>>> 新怪出现 <<<): state="popup", click đóng.',
+          '- Sạch quái thấy hộp cứu trợ (00:xx后消失) / cầu tím phát sáng: move thẳng tới nhặt (hold_ms=900).',
+          '- Bảng 3 thẻ kỹ năng: dừng chạy, click chọn 1 thẻ (ưu tiên "最多玩家选择", tránh "刷新").',
+          '- Thấy CONGRATULATIONS + cửa EXIT phía trên (sạch quái): move "up" (hold_ms=1100). Màn đen loading: action="wait".',
         ].join('\n')
-      : 'Nếu hướng dẫn/gameplay yêu cầu KÉO THẢ (VD kéo tướng từ A sang B): dùng action="drag", điền x_norm/y_norm (điểm bắt đầu), to_x_norm/to_y_norm (điểm đích), và hold_ms (200 nếu thả ngay, 700 nếu cần giữ).'
+      : 'Cần kéo thả: action="drag", điền x_norm/y_norm, to_x_norm/to_y_norm, hold_ms (200..700).'
     : '';
 
-  const customNoteBlock = aiNotes
-    ? `\nĐẶC TÍNH RIÊNG CỦA GAME "${gameName || 'này'}" (ƯU TIÊN TUÂN THỦ):\n${aiNotes}\n`
-    : '';
-  const learnedBlock = learnedNotes
-    ? `\nKINH NGHIỆM AI ĐÃ HỌC TỪ CÁC LẦN CHẠY & NGƯỜI DÙNG DẠY (ÁP DỤNG NGAY):\n${learnedNotes}\n`
-    : '';
+  const trimmedAiNotes = String(aiNotes || '').trim().slice(0, 650);
+  const customNoteBlock = trimmedAiNotes ? `\nNOTE GAME "${gameName || 'này'}":\n${trimmedAiNotes}` : '';
+  const compactedLearned = compactLearnedNotes(learnedNotes, 450);
+  const learnedBlock = compactedLearned ? `\nKINH NGHIỆM ĐÃ HỌC:\n${compactedLearned}` : '';
 
   const isMuMu = platform === 'mumu';
   const regionHint = isMuMu
-    ? 'Toàn bộ màn hình 0..1000 đều là game trên giả lập MuMu (kể cả sát mép trên y_norm 0..70).'
-    : `Chỉ thao tác vùng game (${orientation === 'landscape' ? 'y_norm > 60' : 'y_norm > 70'}, bỏ thanh cổng game trên cùng).`;
+    ? 'Toàn màn hình MuMu (0..1000).'
+    : `Vùng game (${orientation === 'landscape' ? 'y_norm>60' : 'y_norm>70'}, bỏ thanh cổng trên cùng).`;
   const entryLine = isMuMu
-    ? '- Vào game: nếu đang ở màn hình tải / Đăng nhập / Chọn Server / Tạo nhân vật -> bấm nút bắt đầu / xác nhận.'
-    : `- Trang chủ cổng game: tìm đúng game "${gameName || 'đang chọn'}" và bấm "Chơi ngay" 1 lần. Màn Server/Tạo nhân vật: bấm "Bắt đầu game"/"Tạo nhân vật".`;
-  const backHint = isMuMu ? ' (hoặc dùng action="back" nếu kẹt popup không thấy nút X)' : '';
+    ? '- Vào game: màn tải/Đăng nhập/Server/Tạo NV -> bấm bắt đầu/xác nhận.'
+    : `- Cổng game: tìm "${gameName || 'đang chọn'}" bấm "Chơi ngay" 1 lần; màn Server/Tạo NV -> bấm bắt đầu.`;
+  const backHint = isMuMu ? ' (hoặc action="back" nếu kẹt)' : '';
   const actionList = [canDragOrMove ? (isRoguelikeMode ? 'click|move|drag' : 'click|drag') : 'click', ...(isMuMu ? ['back'] : []), 'wait'].join('|');
   const dragSchema = canDragOrMove
     ? ',"to_x_norm":number|null,"to_y_norm":number|null,"move_dir":"up|down|left|right|up_left|up_right|down_left|down_right"|null,"hold_ms":number|null'
     : '';
 
-  return `AI QA KKL Auto chơi game "${gameName || 'Game'}" (${isMuMu ? 'Giả lập MuMu' : 'Web H5'}, ${orientation === 'landscape' ? 'màn ngang 16:9' : 'màn dọc 9:16'}, ${viewport.width}x${viewport.height}, ${Math.round(durationSeconds / 60)}p). ${regionHint} ${langHint}
+  const systemPrompt = `AI QA chơi "${gameName || 'Game'}" (${isMuMu ? 'MuMu' : 'Web'}, ${orientation === 'landscape' ? '16:9' : '9:16'}, ${viewport.width}x${viewport.height}). ${regionHint} ${langHint}
 ${dragHint ? `${dragHint}\n` : ''}${customNoteBlock}${learnedBlock}
-LỚP NỀN BẮT BUỘC (LUÔN CAO HƠN CÁC MỤC BÊN DƯỚI):
-- Tải game ("đang khởi tạo", "đang tải", %): state="loading", action="wait".
+LỚP NỀN (CAO NHẤT):
+- Tải game/%: state="loading", action="wait".
 ${entryLine}
-- NGOẠI LỆ TUTORIAL: Nút hướng dẫn bị XÁM MÀU/mờ hoặc bấm >= 3 lần không đổi -> ĐÓNG tính năng đó (bấm đúng tọa độ X / Trở về${backHint}).
-- PHÂN BIỆT THOẠI NPC vs HƯỚNG DẪN BẮT BUỘC:
-  + HỘP THOẠI NÓI CHUYỆN (cần bỏ qua): Có dòng thời gian đếm ngược bỏ qua ("Xs sau bỏ qua", "sau bỏ qua", nút "Bỏ qua"/Skip) -> state="dialogue", bấm chỗ "Bỏ qua" / hộp thoại để bỏ qua.
-  + HỘP THOẠI / VÒNG VÀNG / BÀN TAY / MŨI TÊN HƯỚNG DẪN (KHÔNG có thời gian đếm ngược bỏ qua): LUÔN THẮNG CHẤM ĐỎ -> state="tutorial_ring". TUYỆT ĐỐI KHÔNG bấm vào chữ thoại hay bỏ qua! Hãy nhìn theo hướng mũi tên / vòng sáng / khung phát sáng mà hộp thoại đang HƯỚNG VỀ để click ĐÚNG TÂM nút/icon mục tiêu đó${tutorialRingExtra}.
-- BẪY NẠP & THANH TOÁN: Sự kiện có nút "Nhận"/"Nhận miễn phí" không chuyển thanh toán -> cứ bấm nhận. Gói bẫy ("Nhận x2/Mua" vs "Từ chối/Để sau") -> bấm "Từ chối"/"Để sau"/X. Mở màn thanh toán VNĐ/QR -> bấm X đóng ngay. Phân vân -> ghi vào "uncertain_note".
-${disabledNotes.length > 0 ? '\nCÁC MỤC ĐANG TẮT (TUYỆT ĐỐI KHÔNG THỰC HIỆN):\n' + disabledNotes.join('\n') : ''}
-
-THỨ TỰ CÁC TÍNH NĂNG ĐƯỢC BẬT (từ cao xuống thấp):
+- Nút hướng dẫn xám/bấm >=3 lần không đổi -> bấm X/Trở về${backHint}.
+- Thoại có đếm ngược ("Xs sau bỏ qua"/Skip): state="dialogue", bấm Bỏ qua (repeat_clicks=2..3).
+- Hộp thoại/vòng vàng/bàn tay/mũi tên KHÔNG đếm ngược -> LUÔN THẮNG CHẤM ĐỎ: state="tutorial_ring", click ĐÚNG TÂM nút mục tiêu (KHÔNG bấm khung thoại)${tutorialRingExtra}.
+- Bẫy nạp: "Nhận miễn phí" ok; "Mua/VNĐ/QR" -> "Từ chối"/"Để sau"/X; phân vân -> "uncertain_note".
+${disabledNotes.length > 0 ? `MỤC ĐANG TẮT:\n${disabledNotes.join('\n')}\n` : ''}ƯU TIÊN BẬT (cao->thấp):
 ${moduleRules}
+- Tăng tốc: "upgrade_red_dot" còn NL -> repeat_clicks=5..8. "extra_clicks" tối đa 2 điểm chỉ khi nút sau đã hiện rõ, thường null.
+Trả JSON (0..1000, trái->phải, trên->dưới):
+{"state":"${allowedStates}","detected_level":number|null,"action":"${actionList}","x_norm":number,"y_norm":number${dragSchema},"repeat_clicks":number,"extra_clicks":[{"x_norm":number,"y_norm":number,"delay_ms":number}]|null,"uncertain_note":string|null,"reason":"<=10 từ tiếng Việt"}`;
 
-${modeHint || ''}
-- TĂNG TỐC THAO TÁC: Nếu nâng cấp ("upgrade_red_dot") còn nhiều nguyên liệu -> đặt repeat_clicks=5..8. Nếu đang thoại có chữ "sau bỏ qua" ("dialogue") -> đặt repeat_clicks=2..3 để bấm qua cả chuỗi. Có thể kèm tối đa 2 điểm trong "extra_clicks" CHỈ khi chắc chắn nút bấm tiếp theo đang hiện rõ (VD nhận thưởng xong bấm X đóng), bình thường để null.
-Thời gian: ${elapsedSec.toFixed(0)}s/${durationSeconds}s. Bước trước: ${lastActionDesc || 'Không'}.
+  const userPrompt = `${elapsedSec.toFixed(0)}s/${durationSeconds}s. Trước: ${lastActionDesc || 'Không'}.${modeHint ? `\nLƯU Ý: ${modeHint}` : ''}`;
+  return { systemPrompt, userPrompt };
+}
 
-Trả JSON chuẩn (tọa độ chuẩn hóa 0..1000, trái->phải 0..1000, trên->dưới 0..1000):
-{"state":"${allowedStates}","detected_level":number|null,"action":"${actionList}","x_norm":number,"y_norm":number${dragSchema},"repeat_clicks":number,"extra_clicks":[{"x_norm":number,"y_norm":number,"delay_ms":number}]|null,"uncertain_note":string|null,"reason":"ngắn gọn tiếng Việt"}`;
+export function buildDynamicPrompt(params) {
+  const { systemPrompt, userPrompt } = buildDynamicPromptParts(params);
+  return `${systemPrompt}\n${userPrompt}`;
 }
 
 export function selectBalancedSlots({ keys, models, providerPrefix, maxPerSlotRpm, cursorOffset = 0, now = Date.now() }) {
@@ -337,7 +336,7 @@ function classifyGemini429CooldownMs(errText) {
   return { ms: 60000, kind: '429_RPM' }; // Qua tai RPM phut -> nghi 60 giay
 }
 
-async function tryGeminiSlots({ geminiKeys, modelRef, prompt, base64Jpg = null, maxOutputTokens = 240, errSummary }) {
+async function tryGeminiSlots({ geminiKeys, modelRef, systemPrompt = '', prompt, base64Jpg = null, maxOutputTokens = 260, errSummary }) {
   if (!geminiKeys.length) return null;
   const now = Date.now();
   const discovered = await getFlashModelCandidates(geminiKeys, modelRef.current);
@@ -346,13 +345,20 @@ async function tryGeminiSlots({ geminiKeys, modelRef, prompt, base64Jpg = null, 
   );
   const fallbackModels = discovered.filter((m) => !liteModels.includes(m) && !retiredModels.has(m));
 
-  // Giu tran dung Free Tier trong Google AI Studio: Lite <= 12 RPM/slot, Flash thuong <= 4 RPM/slot
+  // Khi maxRpm <= 15 giu tran Free Tier (Lite <= 12, Flash <= 4); khi Tier 1 (maxRpm > 15 hoac 0 = unlimited) mo tran theo maxRpm
   const targetMaxRpm = Number(modelRef.maxRpm);
-  const litePerSlotCap =
-    geminiKeys.length === 1 && targetMaxRpm > 15
-      ? Math.min(25, targetMaxRpm)
-      : 12;
-  const fallbackPerSlotCap = 4;
+  const isUnlimited = targetMaxRpm === 0;
+  const isHighTier = isUnlimited || (Number.isFinite(targetMaxRpm) && targetMaxRpm > 15);
+  const litePerSlotCap = isUnlimited
+    ? Infinity
+    : isHighTier
+    ? Math.max(15, Math.ceil(targetMaxRpm / geminiKeys.length))
+    : 12;
+  const fallbackPerSlotCap = isUnlimited
+    ? Infinity
+    : isHighTier
+    ? Math.max(8, Math.ceil(targetMaxRpm / geminiKeys.length))
+    : 4;
 
   const cursor = geminiKeyCursor;
   geminiKeyCursor = (geminiKeyCursor + 1) % geminiKeys.length;
@@ -385,8 +391,9 @@ async function tryGeminiSlots({ geminiKeys, modelRef, prompt, base64Jpg = null, 
   if (base64Jpg) {
     parts.push({ inlineData: { mimeType: 'image/jpeg', data: base64Jpg } });
   }
-  const body = {
-    contents: [{ parts }],
+  const baseBody = {
+    ...(systemPrompt ? { systemInstruction: { parts: [{ text: systemPrompt }] } } : {}),
+    contents: [{ role: 'user', parts }],
     generationConfig: {
       temperature: 0.1,
       maxOutputTokens,
@@ -398,16 +405,33 @@ async function tryGeminiSlots({ geminiKeys, modelRef, prompt, base64Jpg = null, 
     const { key, tag, modelName } = slotsToTry[i];
     const id = slotId(tag, modelName);
     const url = `https://generativelanguage.googleapis.com/v1beta/models/${modelName}:generateContent`;
+    const isGemini3 = /^gemini-3\./i.test(modelName);
+    const useMinimalThinking = isGemini3 && /flash/i.test(modelName);
+    let allowThinkingCfg = useMinimalThinking;
+    let allowMediaRes = isGemini3 && Boolean(base64Jpg);
     try {
-      const res = await fetch(url, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'x-goog-api-key': key,
-        },
-        body: JSON.stringify(body),
-        signal: AbortSignal.timeout(8000),
-      });
+      let res = null;
+      for (let attempt = 0; attempt < 3; attempt += 1) {
+        const genCfg = { ...baseBody.generationConfig };
+        if (allowThinkingCfg) genCfg.thinkingConfig = { thinkingLevel: 'minimal' };
+        if (allowMediaRes) genCfg.mediaResolution = 'MEDIA_RESOLUTION_MEDIUM';
+        const reqBody = { ...baseBody, generationConfig: genCfg };
+        res = await fetch(url, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-goog-api-key': key,
+          },
+          body: JSON.stringify(reqBody),
+          signal: AbortSignal.timeout(8000),
+        });
+        if (res.status === 400 && (allowThinkingCfg || allowMediaRes)) {
+          if (allowMediaRes) allowMediaRes = false;
+          else allowThinkingCfg = false;
+          continue;
+        }
+        break;
+      }
 
       if (res.ok) {
         recordSlotCall(id, tag);
@@ -421,6 +445,7 @@ async function tryGeminiSlots({ geminiKeys, modelRef, prompt, base64Jpg = null, 
           provider: 'gemini',
           usage: {
             promptTokens: usage.promptTokenCount || 0,
+            cachedTokens: usage.cachedContentTokenCount || 0,
             outputTokens: usage.candidatesTokenCount || 0,
             totalTokens: usage.totalTokenCount || 0,
           },
@@ -455,7 +480,7 @@ async function tryGeminiSlots({ geminiKeys, modelRef, prompt, base64Jpg = null, 
   return null;
 }
 
-async function tryOpenAiSlots({ openaiKeys, openaiModel, modelRef, prompt, base64Jpg = null, maxOutputTokens = 240, errSummary }) {
+async function tryOpenAiSlots({ openaiKeys, openaiModel, modelRef, systemPrompt = '', prompt, base64Jpg = null, maxOutputTokens = 260, errSummary }) {
   if (!openaiKeys.length) return null;
   const now = Date.now();
   const modelName = openaiModel || 'gpt-4.1-mini';
@@ -482,6 +507,7 @@ async function tryOpenAiSlots({ openaiKeys, openaiModel, modelRef, prompt, base6
           max_tokens: maxOutputTokens,
           response_format: { type: 'json_object' },
           messages: [
+            ...(systemPrompt ? [{ role: 'system', content: systemPrompt }] : []),
             {
               role: 'user',
               content: base64Jpg
@@ -541,7 +567,7 @@ async function tryOpenAiSlots({ openaiKeys, openaiModel, modelRef, prompt, base6
   return null;
 }
 
-export async function callVisionJson({ apiKey, modelRef, prompt, base64Jpg = null, maxOutputTokens = 240 }) {
+export async function callVisionJson({ apiKey, modelRef, systemPrompt = '', prompt, base64Jpg = null, maxOutputTokens = 260 }) {
   const geminiKeys = (modelRef.geminiApiKeys?.length ? modelRef.geminiApiKeys : apiKey ? [apiKey] : []).filter(Boolean);
   const openaiKeys = (modelRef.openaiApiKeys || []).filter(Boolean);
   const strategy = modelRef.visionStrategy || (geminiKeys.length > 0 && openaiKeys.length > 0 ? 'auto_fallback' : geminiKeys.length > 0 ? 'gemini_only' : 'openai_only');
@@ -555,6 +581,7 @@ export async function callVisionJson({ apiKey, modelRef, prompt, base64Jpg = nul
       openaiKeys,
       openaiModel: modelRef.openaiModel,
       modelRef,
+      systemPrompt,
       prompt,
       base64Jpg,
       maxOutputTokens,
@@ -567,21 +594,23 @@ export async function callVisionJson({ apiKey, modelRef, prompt, base64Jpg = nul
         openaiKeys,
         openaiModel: modelRef.openaiModel,
         modelRef,
+        systemPrompt,
         prompt,
         base64Jpg,
         maxOutputTokens,
         errSummary,
       });
       if (!result) {
-        result = await tryGeminiSlots({ geminiKeys, modelRef, prompt, base64Jpg, maxOutputTokens, errSummary });
+        result = await tryGeminiSlots({ geminiKeys, modelRef, systemPrompt, prompt, base64Jpg, maxOutputTokens, errSummary });
       }
     } else {
-      result = await tryGeminiSlots({ geminiKeys, modelRef, prompt, base64Jpg, maxOutputTokens, errSummary });
+      result = await tryGeminiSlots({ geminiKeys, modelRef, systemPrompt, prompt, base64Jpg, maxOutputTokens, errSummary });
       if (!result) {
         result = await tryOpenAiSlots({
           openaiKeys,
           openaiModel: modelRef.openaiModel,
           modelRef,
+          systemPrompt,
           prompt,
           base64Jpg,
           maxOutputTokens,
@@ -590,12 +619,13 @@ export async function callVisionJson({ apiKey, modelRef, prompt, base64Jpg = nul
       }
     }
   } else if (strategy === 'auto_fallback') {
-    result = await tryGeminiSlots({ geminiKeys, modelRef, prompt, base64Jpg, maxOutputTokens, errSummary });
+    result = await tryGeminiSlots({ geminiKeys, modelRef, systemPrompt, prompt, base64Jpg, maxOutputTokens, errSummary });
     if (!result && openaiKeys.length > 0) {
       result = await tryOpenAiSlots({
         openaiKeys,
         openaiModel: modelRef.openaiModel,
         modelRef,
+        systemPrompt,
         prompt,
         base64Jpg,
         maxOutputTokens,
@@ -603,7 +633,7 @@ export async function callVisionJson({ apiKey, modelRef, prompt, base64Jpg = nul
       });
     }
   } else {
-    result = await tryGeminiSlots({ geminiKeys, modelRef, prompt, base64Jpg, maxOutputTokens, errSummary });
+    result = await tryGeminiSlots({ geminiKeys, modelRef, systemPrompt, prompt, base64Jpg, maxOutputTokens, errSummary });
   }
 
   if (result) return result;
@@ -630,7 +660,7 @@ export async function askGeminiNextAction({
   lastActionDesc,
   modeHint,
 }) {
-  const prompt = buildDynamicPrompt({
+  const { systemPrompt, userPrompt } = buildDynamicPromptParts({
     gameName,
     platform,
     orientation,
@@ -645,7 +675,7 @@ export async function askGeminiNextAction({
     lastActionDesc,
     modeHint,
   });
-  return callGeminiJson({ apiKey, modelRef, prompt, base64Jpg });
+  return callGeminiJson({ apiKey, modelRef, systemPrompt, prompt: userPrompt, base64Jpg, maxOutputTokens: 260 });
 }
 
 export async function askGeminiGiftcodeAction({
