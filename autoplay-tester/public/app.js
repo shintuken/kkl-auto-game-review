@@ -4,7 +4,10 @@ let selectedGameId = null;
 let editingGameId = null;
 let dragSrcIndex = null;
 let lastState = null;
-let activePreset = 'newbie5';
+let activePreset = 'autoplay';
+let renderedFeedbackKey = null;
+const DURATION_STORAGE_KEY = 'kkl_duration_min';
+const MAX_RPM_STORAGE_KEY = 'kkl_max_rpm';
 let envApiSummary = { geminiKeysCount: 1, openaiKeysCount: 0, openaiModel: 'gpt-4.1-mini' };
 
 const el = (id) => document.getElementById(id);
@@ -64,8 +67,11 @@ function getSelectedGame() {
 function syncPlatformVisibility() {
   const g = getSelectedGame();
   const isMuMu = g?.platform === 'mumu';
+  const isCustomWeb = !g;
+  const isEditing = !el('addGameBox').classList.contains('hidden');
   const isGiftcode = activePreset === 'giftcode';
-  el('urlGroup').classList.toggle('hidden', isMuMu);
+  el('urlGroup').classList.toggle('hidden', isMuMu || !isCustomWeb);
+  el('gameProfileSummary').classList.toggle('hidden', !isEditing && !isCustomWeb);
   el('mumuStatusGroup').classList.toggle('hidden', !isMuMu);
   el('autoplayModulesSection').classList.toggle('hidden', isGiftcode);
   el('durationGroup').classList.toggle('hidden', isGiftcode);
@@ -150,14 +156,44 @@ async function fetchInitialConfig() {
     openaiModel: cfg.openaiModel || 'gpt-4.1-mini',
   };
   renderGames(cfg.gameUrl || '');
-  el('durationMin').value = cfg.durationMinutes || 5;
-  el('maxRpm').value = cfg.maxRpm ?? 15;
+  const savedDuration = Number(localStorage.getItem(DURATION_STORAGE_KEY));
+  const initialMin = Number.isFinite(savedDuration) && savedDuration >= 1 ? savedDuration : cfg.durationMinutes || 5;
+  el('durationMin').value = initialMin;
+
+  const savedMaxRpmRaw = localStorage.getItem(MAX_RPM_STORAGE_KEY);
+  const savedMaxRpm = savedMaxRpmRaw !== null && savedMaxRpmRaw !== '' ? Number(savedMaxRpmRaw) : NaN;
+  const initialMaxRpm = Number.isFinite(savedMaxRpm) && savedMaxRpm >= 0 ? savedMaxRpm : cfg.maxRpm ?? 15;
+  el('maxRpm').value = initialMaxRpm;
+
+  syncIdlePreviewMetrics();
   if (cfg.visionStrategy && el('visionStrategy')) {
     el('visionStrategy').value = cfg.visionStrategy;
   }
   updateRpdHint();
   modules = cfg.defaultModules || [];
   renderModules();
+}
+
+function getDurationMinutes() {
+  const raw = Number(el('durationMin')?.value);
+  return Number.isFinite(raw) && raw >= 1 ? raw : 5;
+}
+
+function getMaxRpm() {
+  const rawStr = String(el('maxRpm')?.value ?? '').trim();
+  if (rawStr === '') return 15;
+  const raw = Number(rawStr);
+  return Number.isFinite(raw) && raw >= 0 ? Math.round(raw) : 15;
+}
+
+function syncIdlePreviewMetrics() {
+  if (!lastState || lastState.status === 'idle') {
+    const targetSec = Math.round(getDurationMinutes() * 60);
+    const maxRpmVal = getMaxRpm();
+    if (el('kpiTime')) el('kpiTime').textContent = `00:00 / ${formatSec(targetSec)}`;
+    if (el('kpiRpmTok')) el('kpiRpmTok').textContent = `0/${maxRpmVal} | 0 Tok`;
+    if (el('rpmPill')) el('rpmPill').textContent = `Free Tier Safe: 0/${maxRpmVal} RPM`;
+  }
 }
 
 function renderModules() {
@@ -246,29 +282,9 @@ function renderModules() {
 }
 
 function applyPreset(name) {
-  activePreset = name;
-  document.querySelectorAll('.preset-btn').forEach((b) => b.classList.toggle('active', b.dataset.preset === name));
+  activePreset = name === 'giftcode' ? 'giftcode' : 'autoplay';
+  document.querySelectorAll('.preset-btn').forEach((b) => b.classList.toggle('active', b.dataset.preset === activePreset));
   syncPlatformVisibility();
-  if (name === 'giftcode') return;
-
-  const byId = Object.fromEntries(modules.map((m) => [m.id, m]));
-  if (name === 'newbie5') {
-    el('durationMin').value = 5;
-    const order = ['main_quest', 'upgrade_power', 'dungeon_boss', 'claim_events', 'scout_shop'];
-    modules = order.map((id) => ({
-      ...byId[id],
-      enabled: id !== 'scout_shop',
-    }));
-  } else if (name === 'event3') {
-    el('durationMin').value = 3;
-    const order = ['claim_events', 'scout_shop', 'upgrade_power', 'main_quest', 'dungeon_boss'];
-    modules = order.map((id) => ({
-      ...byId[id],
-      enabled: ['claim_events', 'scout_shop', 'upgrade_power'].includes(id),
-      options: id === 'scout_shop' ? { ...byId[id].options, lastMinutesOnly: false } : byId[id].options,
-    }));
-  }
-  renderModules();
 }
 
 function syncEditorPlatformFields() {
@@ -289,9 +305,11 @@ function openGameEditor(gameToEdit) {
   el('newGameLang').value = gameToEdit?.language || 'vi';
   el('newGameAllowDrag').checked = Boolean(gameToEdit?.allowDrag);
   el('newGameNotes').value = gameToEdit?.aiNotes || '';
+  if (el('newGameLearnedNotes')) el('newGameLearnedNotes').value = gameToEdit?.learnedNotes || '';
   el('newGameGiftcodeGuide').value = gameToEdit?.giftcodeGuide || '';
   syncEditorPlatformFields();
   el('addGameBox').classList.remove('hidden');
+  syncPlatformVisibility();
 }
 
 async function checkMuMuStatus(fillEditor = false) {
@@ -337,12 +355,14 @@ function renderState(s) {
   el('kpiTime').textContent =
     s.mode === 'giftcode' && s.giftcodeProgress
       ? `Mã ${s.giftcodeProgress.current || 0}/${s.giftcodeProgress.total || 0} (${formatSec(s.elapsedSec)})`
+      : s.status === 'idle'
+      ? `00:00 / ${formatSec(getDurationMinutes() * 60)}`
       : `${formatSec(s.elapsedSec)} / ${formatSec(s.durationSeconds)}`;
   el('btnConfirmReady').textContent = s.mode === 'giftcode' ? '🎁 BẮT ĐẦU NHẬP CODE' : '▶ BẮT ĐẦU AUTO-PLAY';
   el('kpiLevel').textContent = s.level ? `Lv.${s.level}` : 'Lv.-';
   const tokLabel = s.totalTokens >= 1000 ? `${(s.totalTokens / 1000).toFixed(1)}K` : String(s.totalTokens || 0);
   const rpmCur = s.rpmCurrent || 0;
-  const rpmMax = s.maxRpm || 13;
+  const rpmMax = s.status === 'idle' ? getMaxRpm() : s.maxRpm ?? getMaxRpm();
   const isAtRpmLimit = rpmMax > 0 && rpmCur >= rpmMax;
   const kpiRpmTok = el('kpiRpmTok');
   kpiRpmTok.textContent = `${rpmCur}/${rpmMax} | ${tokLabel} Tok`;
@@ -362,6 +382,9 @@ function renderState(s) {
   el('btnPause').disabled = !(s.status === 'running' || s.status === 'paused');
   el('btnPause').textContent = s.status === 'paused' ? '▶ TIẾP TỤC' : '⏸ TẠM DỪNG';
   el('btnStop').disabled = !active;
+  if (el('btnFocusGame')) {
+    el('btnFocusGame').disabled = !active || s.platform === 'mumu';
+  }
 
   if (s.orientation) applyPreviewOrientation(s.orientation);
 
@@ -386,6 +409,98 @@ function renderState(s) {
 
   renderLogs(s.logs || []);
   renderUncertain(s.uncertainItems || []);
+  renderPostRunFeedback(s.postRunFeedback || null);
+}
+
+function renderPostRunFeedback(fb) {
+  const panel = el('feedbackPanel');
+  if (!panel) return;
+  if (!fb) {
+    renderedFeedbackKey = null;
+    panel.classList.add('hidden');
+    return;
+  }
+  const key = `${fb.runId || ''}:${fb.answered ? '1' : '0'}:${(fb.questions_for_user || []).length}:${(fb.human_interventions || []).length}`;
+  panel.classList.remove('hidden');
+  if (renderedFeedbackKey === key) return;
+  renderedFeedbackKey = key;
+
+  const badge = el('feedbackBadge');
+  if (badge) {
+    badge.textContent = fb.answered ? 'Đã lưu kiến thức cho AI' : 'Chờ bạn phản hồi';
+    badge.className = `pill ${fb.answered ? 'pill-green' : 'pill-amber'}`;
+  }
+
+  el('feedbackSummary').textContent = fb.summary || 'Đã hoàn tất phiên chạy.';
+
+  const learned = Array.isArray(fb.auto_learned) ? fb.auto_learned : [];
+  el('feedbackLearnedWrap').classList.toggle('hidden', learned.length === 0);
+  el('feedbackLearnedList').innerHTML = learned.map((item) => `<li>${esc(item)}</li>`).join('');
+
+  const interventions = Array.isArray(fb.human_interventions) ? fb.human_interventions : [];
+  el('feedbackInterventionsCount').textContent = String(interventions.length);
+  el('feedbackInterventionsWrap').classList.toggle('hidden', interventions.length === 0);
+  const savedIntAnswers = Array.isArray(fb.interventionAnswers) ? fb.interventionAnswers : [];
+  el('feedbackInterventions').innerHTML = interventions
+    .map((h, idx) => {
+      const actionTxt =
+        h.kind === 'drag'
+          ? `Kéo (${h.x},${h.y}) → (${h.toX},${h.toY}) [${h.dir}] (${h.holdMs || 0}ms)`
+          : h.kind === 'key'
+          ? `Phím [${h.key}]`
+          : `Click (${h.x},${h.y})`;
+      const summaryLabel = `${h.elapsedSec}s @ ${h.screenState}: ${actionTxt}`;
+      const prevAns = savedIntAnswers[idx]?.answer || '';
+      const dotStart =
+        h.xNorm != null && h.yNorm != null
+          ? `<span class="h-dot" style="left:${Math.min(98, Math.max(2, h.xNorm / 10))}%;top:${Math.min(98, Math.max(2, h.yNorm / 10))}%"></span>`
+          : '';
+      const dotEnd =
+        h.kind === 'drag' && h.toXNorm != null && h.toYNorm != null
+          ? `<span class="h-dot-end" style="left:${Math.min(98, Math.max(2, h.toXNorm / 10))}%;top:${Math.min(98, Math.max(2, h.toYNorm / 10))}%"></span>`
+          : '';
+      const thumbHtml = h.screenshotName
+        ? `<div class="h-thumb-wrap" title="Đỏ: điểm bắt đầu/click · Xanh: điểm kết thúc kéo">
+             <img src="/api/run-file?type=intervention&name=${encodeURIComponent(h.screenshotName)}" alt="${esc(h.id)}" />
+             ${dotStart}${dotEnd}
+           </div>`
+        : '';
+      return `<div class="feedback-h-item">
+        ${thumbHtml}
+        <div class="h-body">
+          <div class="h-meta">#${idx + 1} · ${esc(h.elapsedSec)}s (sau Step ${esc(h.stepAfter)} · màn hình: ${esc(h.screenState)})</div>
+          <div class="h-sub"><strong>${esc(actionTxt)}</strong>${h.inIframe ? ' (trong iframe)' : ''} · Trước đó bot: ${esc(String(h.lastBotAction || '').slice(0, 70))}</div>
+          <input type="text" class="feedback-h-input" data-h-summary="${esc(summaryLabel)}" value="${esc(prevAns)}" placeholder="Giải thích vì sao bạn tự thao tác ở màn hình này..." />
+        </div>
+      </div>`;
+    })
+    .join('');
+
+  const qs = Array.isArray(fb.questions_for_user) ? fb.questions_for_user : [];
+  el('feedbackQuestionsWrap').classList.toggle('hidden', qs.length === 0);
+  const savedAnswers = Array.isArray(fb.userAnswers) ? fb.userAnswers : [];
+  el('feedbackQuestions').innerHTML = qs
+    .map((q, idx) => {
+      const prevAns = savedAnswers[idx]?.answer || '';
+      return `<div class="feedback-q-item">
+        <div class="feedback-q-text">Q${idx + 1}: ${esc(q.question)}</div>
+        ${q.context ? `<div class="feedback-q-ctx">Bối cảnh: ${esc(q.context)}</div>` : ''}
+        <input type="text" class="feedback-q-input" data-q-index="${idx}" data-question="${esc(q.question)}" value="${esc(prevAns)}" placeholder="Nhập câu trả lời / cách xử lý đúng cho AI..." />
+      </div>`;
+    })
+    .join('');
+
+  el('feedbackGeneralNote').value = fb.generalNote || '';
+  el('btnSubmitFeedback').disabled = false;
+  el('btnSubmitFeedback').textContent = fb.answered ? '💾 Cập nhật lại phản hồi cho AI' : '💾 Lưu & Dạy AI cho lần chạy sau';
+
+  // Dong bo lai learnedNotes moi nhat tu server sau khi AI tu rut kinh nghiem
+  fetch('/api/config')
+    .then((r) => r.json())
+    .then((cfg) => {
+      if (Array.isArray(cfg.games)) games = cfg.games;
+    })
+    .catch(() => {});
 }
 
 function renderLogs(items) {
@@ -397,10 +512,14 @@ function renderLogs(items) {
   box.innerHTML = items
     .slice(0, 40)
     .map(
-      (l) => `<div class="log-item">
+      (l) => `<div class="log-item${l.state === 'human_help' ? ' human-help' : ''}">
         <div class="log-meta">
           <span><span class="tag">${esc(l.state)}</span> · ${esc(l.elapsedSec)}s (Step ${esc(l.step)})</span>
-          <span>${l.x != null ? `(${esc(l.x)},${esc(l.y)})${l.repeat > 1 ? ` x${esc(l.repeat)}` : ''}` : esc(l.action)} · ${esc(l.tokens || 0)} tok</span>
+          <span>${
+            l.x != null
+              ? `(${esc(l.x)},${esc(l.y)})${l.to_x != null ? `→(${esc(l.to_x)},${esc(l.to_y)})` : ''}${l.move_dir ? ` [${esc(l.move_dir)}]` : ''}${l.repeat > 1 ? ` x${esc(l.repeat)}` : ''}`
+              : esc(l.action)
+          } · ${esc(l.tokens || 0)} tok</span>
         </div>
         <div>${esc(l.reason || '')}</div>
       </div>`
@@ -453,7 +572,22 @@ el('gameSelect').addEventListener('change', (e) => {
 });
 
 el('giftcodeList').addEventListener('input', updateGiftcodeCount);
-el('maxRpm').addEventListener('input', updateRpdHint);
+el('durationMin').addEventListener('input', () => {
+  const val = Number(el('durationMin').value);
+  if (Number.isFinite(val) && val >= 1) {
+    localStorage.setItem(DURATION_STORAGE_KEY, String(val));
+  }
+  syncIdlePreviewMetrics();
+});
+el('maxRpm').addEventListener('input', () => {
+  const rawStr = String(el('maxRpm').value ?? '').trim();
+  const val = Number(rawStr);
+  if (rawStr !== '' && Number.isFinite(val) && val >= 0) {
+    localStorage.setItem(MAX_RPM_STORAGE_KEY, String(Math.round(val)));
+  }
+  syncIdlePreviewMetrics();
+  updateRpdHint();
+});
 el('visionStrategy').addEventListener('change', updateRpdHint);
 
 el('gameUrl').addEventListener('input', () => {
@@ -483,6 +617,7 @@ el('btnEditGame').addEventListener('click', () => {
 el('btnCancelNewGame').addEventListener('click', () => {
   editingGameId = null;
   el('addGameBox').classList.add('hidden');
+  syncPlatformVisibility();
 });
 
 el('btnSaveNewGame').addEventListener('click', async () => {
@@ -497,6 +632,7 @@ el('btnSaveNewGame').addEventListener('click', async () => {
     language: el('newGameLang').value,
     allowDrag: el('newGameAllowDrag').checked,
     aiNotes: el('newGameNotes').value.trim(),
+    learnedNotes: el('newGameLearnedNotes')?.value.trim(),
     giftcodeGuide: el('newGameGiftcodeGuide').value.trim(),
   };
   const res = await fetch('/api/games', {
@@ -508,8 +644,8 @@ el('btnSaveNewGame').addEventListener('click', async () => {
   if (!res.ok) return alert(data.error || 'Khong luu duoc game.');
   games = data.games || [];
   editingGameId = null;
-  renderGames(data.selected?.id || payload.url);
   el('addGameBox').classList.add('hidden');
+  renderGames(data.selected?.id || payload.url);
 });
 
 el('btnDeleteGame').addEventListener('click', async () => {
@@ -534,6 +670,8 @@ el('btnStart').addEventListener('click', async () => {
     }
     const giftcodeGuide = el('giftcodeGuide').value.trim();
     if (matched && giftcodeGuide) matched.giftcodeGuide = giftcodeGuide;
+    const maxRpm = getMaxRpm();
+    localStorage.setItem(MAX_RPM_STORAGE_KEY, String(maxRpm));
     const payload = {
       gameId: matched?.id || '',
       gameName: matched ? matched.name : 'Game H5',
@@ -547,7 +685,7 @@ el('btnStart').addEventListener('click', async () => {
       giftcodeGuide,
       codesText,
       codeDelayMs: Math.max(800, Math.round(Number(el('giftcodeDelaySec').value || 2.2) * 1000)),
-      maxRpm: Math.max(0, Number(el('maxRpm').value || 15)),
+      maxRpm,
       visionStrategy: el('visionStrategy')?.value || 'auto_fallback',
       skipLoginWait: el('skipLoginWait').checked,
     };
@@ -561,7 +699,12 @@ el('btnStart').addEventListener('click', async () => {
     return;
   }
 
+  const durationMinutes = getDurationMinutes();
+  const maxRpm = getMaxRpm();
+  localStorage.setItem(DURATION_STORAGE_KEY, String(durationMinutes));
+  localStorage.setItem(MAX_RPM_STORAGE_KEY, String(maxRpm));
   const payload = {
+    gameId: matched?.id || '',
     gameName: matched ? matched.name : 'Game H5',
     platform: matched?.platform || 'web',
     gameUrl: matched?.platform === 'mumu' ? '' : curUrl,
@@ -571,8 +714,9 @@ el('btnStart').addEventListener('click', async () => {
     language: matched?.language || 'vi',
     allowDrag: Boolean(matched?.allowDrag),
     aiNotes: matched?.aiNotes || '',
-    durationSeconds: Math.max(30, Number(el('durationMin').value || 5) * 60),
-    maxRpm: Math.max(0, Number(el('maxRpm').value || 15)),
+    learnedNotes: matched?.learnedNotes || '',
+    durationSeconds: Math.round(durationMinutes * 60),
+    maxRpm,
     visionStrategy: el('visionStrategy')?.value || 'auto_fallback',
     skipLoginWait: el('skipLoginWait').checked,
     modules,
@@ -595,6 +739,14 @@ el('btnPause').addEventListener('click', () => {
 
 el('btnStop').addEventListener('click', () => fetch('/api/stop', { method: 'POST' }));
 
+el('btnFocusGame')?.addEventListener('click', async () => {
+  const res = await fetch('/api/focus-game', { method: 'POST' });
+  if (!res.ok) {
+    const data = await res.json().catch(() => ({}));
+    alert(data.error || 'Không tìm thấy tab Chrome game đang mở.');
+  }
+});
+
 el('btnOpenVideo').addEventListener('click', () => window.open('/api/run-file?type=mp4', '_blank'));
 
 el('btnOpenReport').addEventListener('click', async () => {
@@ -606,5 +758,48 @@ el('btnOpenReport').addEventListener('click', async () => {
 el('btnCloseModal').addEventListener('click', () => el('reportModal').classList.add('hidden'));
 
 el('btnOpenFolder').addEventListener('click', () => fetch('/api/open-folder', { method: 'POST' }));
+
+el('btnSubmitFeedback')?.addEventListener('click', async () => {
+  const fb = lastState?.postRunFeedback;
+  if (!fb) return;
+  const answers = Array.from(document.querySelectorAll('.feedback-q-input')).map((inp) => ({
+    question: inp.dataset.question || '',
+    answer: inp.value.trim(),
+  }));
+  const interventionAnswers = Array.from(document.querySelectorAll('.feedback-h-input')).map((inp) => ({
+    summary: inp.dataset.hSummary || '',
+    answer: inp.value.trim(),
+  }));
+  const generalNote = el('feedbackGeneralNote').value.trim();
+  const btn = el('btnSubmitFeedback');
+  btn.disabled = true;
+  btn.textContent = 'Đang lưu...';
+  try {
+    const res = await fetch('/api/run-feedback', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        runDir: fb.runDir || lastState?.runDir || '',
+        gameId: fb.gameId || lastState?.gameId || getSelectedGame()?.id || '',
+        answers,
+        interventionAnswers,
+        generalNote,
+      }),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      alert(data.error || 'Không lưu được phản hồi.');
+      btn.disabled = false;
+      btn.textContent = '💾 Lưu & Dạy AI cho lần chạy sau';
+      return;
+    }
+    if (Array.isArray(data.games)) games = data.games;
+    btn.textContent = '✅ Đã lưu & Dạy AI thành công';
+  } catch {
+    alert('Lỗi kết nối khi lưu phản hồi.');
+    btn.disabled = false;
+    btn.textContent = '💾 Lưu & Dạy AI cho lần chạy sau';
+  }
+});
 
 fetchInitialConfig().then(connectEvents);

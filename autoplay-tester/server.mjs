@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import { execFile } from 'node:child_process';
-import { DEFAULT_MODULES, ROOT_DIR, getEnvConfig, loadGames, normalizeGame, saveGames } from './lib/config.mjs';
+import { DEFAULT_MODULES, ROOT_DIR, appendLearnedNotes, getEnvConfig, loadGames, normalizeGame, saveGames } from './lib/config.mjs';
 import { connectMuMuAndListDevices, findAdbExecutable, findScrcpyExecutable, listInstalledPackages } from './lib/adb.mjs';
 import { KklAutoRunner } from './lib/engine.mjs';
 
@@ -29,6 +29,9 @@ const MIME = {
   '.json': 'application/json; charset=utf-8',
   '.mp4': 'video/mp4',
   '.webm': 'video/webm',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.png': 'image/png',
   '.md': 'text/plain; charset=utf-8',
 };
 
@@ -111,6 +114,7 @@ const server = http.createServer(async (req, res) => {
           .replace(/[^a-z0-9]+/g, '-')
           .replace(/^-|-$/g, '') || `game-${Date.now()}`;
       const id = body.id ? String(body.id) : slugId;
+      const existing = games.find((g) => g.id === id || (!body.id && platform === 'web' && g.url === url));
       const updatedGame = normalizeGame({
         id,
         name,
@@ -122,6 +126,7 @@ const server = http.createServer(async (req, res) => {
         language: body.language,
         allowDrag: body.allowDrag,
         aiNotes: body.aiNotes,
+        learnedNotes: body.learnedNotes !== undefined ? body.learnedNotes : existing?.learnedNotes || '',
         giftcodeGuide: body.giftcodeGuide,
       });
 
@@ -165,6 +170,10 @@ const server = http.createServer(async (req, res) => {
       if (envCfg.geminiApiKeys.length === 0 && envCfg.openaiApiKeys.length === 0) {
         return sendJson(res, 400, { error: 'Chua co GEMINI_API_KEY hoac OPENAI_API_KEY trong file .env' });
       }
+      const parsedDuration = Number(body.durationSeconds);
+      const parsedMaxRpm = Number(body.maxRpm);
+      const gameId = String(body.gameId || '').trim();
+      const matchedGame = gameId ? loadGames().find((g) => g.id === gameId) : null;
       const runCfg = {
         apiKey: envCfg.apiKey,
         geminiApiKeys: envCfg.geminiApiKeys,
@@ -172,6 +181,7 @@ const server = http.createServer(async (req, res) => {
         openaiModel: envCfg.openaiModel,
         visionStrategy: body.visionStrategy || envCfg.visionStrategy,
         model: envCfg.model,
+        gameId,
         gameName: body.gameName || 'Game',
         platform: body.platform === 'mumu' ? 'mumu' : 'web',
         gameUrl: body.gameUrl || envCfg.gameUrl,
@@ -182,10 +192,17 @@ const server = http.createServer(async (req, res) => {
         language: ['vi', 'zh', 'en'].includes(body.language) ? body.language : 'vi',
         allowDrag: Boolean(body.allowDrag),
         aiNotes: String(body.aiNotes || '').trim(),
-        durationSeconds: Number(body.durationSeconds || envCfg.durationMinutes * 60),
+        learnedNotes: matchedGame?.learnedNotes ?? String(body.learnedNotes || '').trim(),
+        durationSeconds:
+          Number.isFinite(parsedDuration) && parsedDuration >= 30
+            ? Math.round(parsedDuration)
+            : envCfg.durationMinutes * 60,
         targetLevel: envCfg.targetLevel,
         stepIntervalMs: envCfg.stepIntervalMs,
-        maxRpm: body.maxRpm !== undefined ? Number(body.maxRpm) : envCfg.maxRpm,
+        maxRpm:
+          body.maxRpm !== undefined && body.maxRpm !== null && Number.isFinite(parsedMaxRpm) && parsedMaxRpm >= 0
+            ? Math.round(parsedMaxRpm)
+            : envCfg.maxRpm,
         browserChannel: envCfg.browserChannel,
         modules: Array.isArray(body.modules) ? body.modules : DEFAULT_MODULES,
         skipLoginWait: Boolean(body.skipLoginWait),
@@ -275,6 +292,94 @@ const server = http.createServer(async (req, res) => {
     return sendJson(res, 200, { ok: true });
   }
 
+  if (req.method === 'POST' && pathname === '/api/focus-game') {
+    try {
+      const result = await runner.focusActivePage();
+      return sendJson(res, 200, result);
+    } catch (err) {
+      return sendJson(res, 400, { error: err.message });
+    }
+  }
+
+  if (req.method === 'POST' && pathname === '/api/run-feedback') {
+    try {
+      const body = await readJsonBody(req);
+      const runDir = String(body.runDir || runner.snapshot.runDir || '').trim();
+      const gameId = String(body.gameId || runner.snapshot.gameId || '').trim();
+      const answers = Array.isArray(body.answers) ? body.answers : [];
+      const interventionAnswers = Array.isArray(body.interventionAnswers) ? body.interventionAnswers : [];
+      const generalNote = String(body.generalNote || '').trim();
+
+      const learnedBullets = [];
+      for (const a of answers) {
+        const ans = String(a?.answer || '').trim();
+        const q = String(a?.question || '').trim();
+        if (!ans) continue;
+        learnedBullets.push(q ? `[QA giải đáp "${q.slice(0, 80)}"] => ${ans}` : `[QA giải đáp] ${ans}`);
+      }
+      for (const h of interventionAnswers) {
+        const ans = String(h?.answer || '').trim();
+        const ctx = String(h?.summary || '').trim();
+        if (!ans) continue;
+        learnedBullets.push(ctx ? `[QA giải thích thao tác tay (${ctx.slice(0, 90)})] => ${ans}` : `[QA giải thích thao tác tay] ${ans}`);
+      }
+      if (generalNote) {
+        learnedBullets.push(`[QA hướng dẫn thêm] ${generalNote}`);
+      }
+      if (learnedBullets.length === 0) {
+        return sendJson(res, 400, { error: 'Vui long nhap it nhat 1 cau tra loi hoac gop y cho AI.' });
+      }
+
+      const updatedGame = gameId ? appendLearnedNotes(gameId, learnedBullets) : null;
+
+      if (runDir && fs.existsSync(runDir)) {
+        const fbPath = path.join(runDir, 'feedback.json');
+        let existingFb = {};
+        try {
+          if (fs.existsSync(fbPath)) existingFb = JSON.parse(fs.readFileSync(fbPath, 'utf8'));
+        } catch {}
+        const updatedFb = {
+          ...existingFb,
+          userAnswers: answers,
+          interventionAnswers,
+          generalNote,
+          answered: true,
+          answeredAt: new Date().toISOString(),
+        };
+        fs.writeFileSync(fbPath, JSON.stringify(updatedFb, null, 2), 'utf8');
+        const repPath = path.join(runDir, 'report.md');
+        if (fs.existsSync(repPath)) {
+          const qaLines = [
+            '',
+            '### Phản hồi người dùng đã dạy cho AI',
+            ...learnedBullets.map((b) => `- ${b}`),
+          ].join('\n');
+          fs.appendFileSync(repPath, `${qaLines}\n`, 'utf8');
+        }
+      }
+
+      if (runner.snapshot.postRunFeedback) {
+        runner.snapshot.postRunFeedback = {
+          ...runner.snapshot.postRunFeedback,
+          userAnswers: answers,
+          interventionAnswers,
+          generalNote,
+          answered: true,
+        };
+        runner.emitSnapshot({ postRunFeedback: runner.snapshot.postRunFeedback });
+      }
+
+      return sendJson(res, 200, {
+        ok: true,
+        games: loadGames(),
+        learnedNotes: updatedGame?.learnedNotes || '',
+        feedback: runner.snapshot.postRunFeedback,
+      });
+    } catch (err) {
+      return sendJson(res, 400, { error: err.message });
+    }
+  }
+
   if (req.method === 'POST' && pathname === '/api/open-folder') {
     const dir = runner.snapshot.runDir;
     if (dir && fs.existsSync(dir)) {
@@ -286,7 +391,16 @@ const server = http.createServer(async (req, res) => {
 
   if (req.method === 'GET' && pathname === '/api/run-file') {
     const type = urlObj.searchParams.get('type');
-    const filePath = type === 'mp4' ? runner.snapshot.mp4Path : type === 'report' ? runner.snapshot.reportPath : null;
+    let filePath = type === 'mp4' ? runner.snapshot.mp4Path : type === 'report' ? runner.snapshot.reportPath : null;
+    if (type === 'intervention') {
+      const name = path.basename(urlObj.searchParams.get('name') || '');
+      const baseDir = runner.snapshot.postRunFeedback?.runDir || runner.snapshot.runDir;
+      if (baseDir && name) {
+        const interventionsDir = path.resolve(baseDir, 'interventions');
+        const candidate = path.resolve(interventionsDir, name);
+        if (candidate.startsWith(interventionsDir)) filePath = candidate;
+      }
+    }
     if (!filePath || !fs.existsSync(filePath)) {
       res.writeHead(404);
       return res.end('File not found');

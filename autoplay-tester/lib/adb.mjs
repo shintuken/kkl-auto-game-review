@@ -104,6 +104,7 @@ export function tapMuMu(adbPath, deviceId, x, y) {
 }
 
 export function swipeMuMu(adbPath, deviceId, x1, y1, x2, y2, durationMs = 320) {
+  const dur = Math.max(80, Math.round(durationMs));
   const args = deviceId
     ? [
         '-s',
@@ -115,7 +116,7 @@ export function swipeMuMu(adbPath, deviceId, x1, y1, x2, y2, durationMs = 320) {
         String(Math.round(y1)),
         String(Math.round(x2)),
         String(Math.round(y2)),
-        String(Math.round(durationMs)),
+        String(dur),
       ]
     : [
         'shell',
@@ -125,9 +126,9 @@ export function swipeMuMu(adbPath, deviceId, x1, y1, x2, y2, durationMs = 320) {
         String(Math.round(y1)),
         String(Math.round(x2)),
         String(Math.round(y2)),
-        String(Math.round(durationMs)),
+        String(dur),
       ];
-  execFileSync(adbPath, args, { timeout: 6000, stdio: 'ignore' });
+  execFileSync(adbPath, args, { timeout: Math.max(6000, dur + 4000), stdio: 'ignore' });
 }
 
 export function pressBackMuMu(adbPath, deviceId) {

@@ -10,6 +10,7 @@
     "language": "vi",
     "allowDrag": false,
     "aiNotes": "",
+    "learnedNotes": "",
     "giftcodeGuide": ""
   },
   {
@@ -23,6 +24,7 @@
     "language": "vi",
     "allowDrag": false,
     "aiNotes": "",
+    "learnedNotes": "",
     "giftcodeGuide": ""
   },
   {
@@ -36,6 +38,21 @@
     "language": "vi",
     "allowDrag": false,
     "aiNotes": "1. Bảng Nhiệm Vụ ở BÊN TRÁI màn hình (ô \"Chính\" vàng). Thấy \"Đang treo máy\" hoặc \"Đang tìm đường\" thì giữ action=\"wait\".\n2. Hộp thoại có dòng đếm ngược (\"Xs sau bỏ qua\") mới là thoại NPC -> bấm bỏ qua ở góc dưới phải.\n3. Hộp thoại KHÔNG có đếm ngược bỏ qua (cô gái cầm bút lông + mũi tên vàng chỉ ra ngoài) là hướng dẫn bắt buộc -> KHÔNG bấm vào khung thoại, phải bấm đúng icon/nút đang phát sáng mà mũi tên vàng chĩa tới (VD icon BOSS, Phó Bản).\n4. Trong Tọa Kỵ / Sủng Vật: chữ \"Tăng Bậc (!)\" trên đỉnh bảng chỉ là tab tiêu đề (KHÔNG bấm). Hãy bấm nút sáng màu \"Tăng Cấp\" / \"Tăng Cấp Nhanh\" ở dưới hoặc đan có mũi tên xanh (↑) > 0.",
+    "learnedNotes": "",
     "giftcodeGuide": "Vào mục Sảnh Phúc Lợi -> Chọn Tab Mã Kích Hoạt -> Nhập mã code -> bấm Nhận Thưởng"
+  },
+  {
+    "id": "roguelike-shining-tower",
+    "name": "Roguelike Shining Tower",
+    "platform": "web",
+    "url": "https://syzt.adventure26.cn/nosdk/web-mobile/index.html",
+    "adbDevice": "",
+    "packageName": "",
+    "orientation": "portrait",
+    "language": "zh",
+    "allowDrag": true,
+    "aiNotes": "Game Roguelike 1 màn gồm 6 bước:\n1. Đầu màn/tầng mới (đứng trên bục xanh chưa có quái): nhích chéo nhẹ 1 lần (up_left hoặc up_right, hold_ms=400) để kích hoạt. Khi đã có quái/Boss/đạn: CẤM đi thẳng \"up\" lao vào Boss! Giữ nhân vật ở nửa dưới sân, chạy \"left\", \"right\", \"down_left\", \"down_right\" (hold_ms=550) để né đạn tím/vùng đỏ (nhân vật tự bắn tầm xa).\n2. Popup quái mới (>>> 新怪出现 <<<): click đóng/tiếp tục ngay.\n3. Khi sạch quái/không có quái mà thấy hộp cứu trợ (hộp vàng hoặc xanh có vòng tròn sáng dưới đất / 00:xx后消失) HOẶC cầu tím phát sáng: dùng action=\"move\" chạy thẳng về phía hộp/cầu đó (hold_ms=950) để nhặt vật phẩm.\n4. Bảng 3 thẻ nâng cấp (点击使用星辉石强化一个技能): dừng chạy, click chọn 1 thẻ (ưu tiên 最多玩家选择, tránh bấm 刷新).\n5. Thấy CONGRATULATIONS và cửa EXIT phía trên (sạch quái): đi \"up\" (hold_ms=1100) qua cửa EXIT.\n6. Màn đen vòng xoay loading: action=\"wait\".",
+    "learnedNotes": "- Hạn chế spam lệnh 'down' liên tục khi không có đạn hoặc vùng đỏ xuất hiện để tránh lãng phí thời gian và giữ vị trí ổn định.\n- Sau khi nhặt xong hộp cứu trợ hoặc vật phẩm, cần ưu tiên quay lại vị trí nửa dưới sân ngay lập tức thay vì đứng yên tại chỗ.\n- Nếu đã thực hiện lệnh nhích chéo kích hoạt màn chơi, không lặp lại lệnh này ngay trong cùng một tầng nếu quái chưa xuất hiện.",
+    "giftcodeGuide": ""
   }
 ]

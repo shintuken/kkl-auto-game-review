@@ -15,8 +15,14 @@
         <span class="brand-sub">Game Autoplay &amp; Review Studio</span>
       </div>
     </div>
+    <div class="topbar-actions">
+      <button id="btnStart" type="button" class="btn btn-green">▶ MỞ GAME</button>
+      <button id="btnPause" type="button" class="btn btn-amber" disabled>⏸ TẠM DỪNG</button>
+      <button id="btnStop" type="button" class="btn btn-red" disabled>⏹ DỪNG</button>
+      <button id="btnFocusGame" type="button" class="btn btn-cyan" disabled title="Đưa cửa sổ Chrome đang chơi game lên trên cùng (không reload)">👁 Hiện Chrome</button>
+    </div>
     <div class="topbar-badges">
-      <span id="rpmPill" class="pill pill-green">Free Tier Safe: 13 RPM</span>
+      <span id="rpmPill" class="pill pill-green">Free Tier Safe: 15 RPM</span>
       <span id="statusPill" class="pill pill-muted">Sẵn sàng</span>
     </div>
   </header>
@@ -25,8 +31,7 @@
     <!-- Cột trái: Cấu hình & Thứ tự ưu tiên -->
     <section class="panel left-panel">
       <div class="presets">
-        <button type="button" class="preset-btn active" data-preset="newbie5">Tân Thủ Lv1 (5p)</button>
-        <button type="button" class="preset-btn" data-preset="event3">Event &amp; Shop (3p)</button>
+        <button type="button" class="preset-btn active" data-preset="autoplay">▶ Auto-Play</button>
         <button type="button" class="preset-btn" data-preset="giftcode">🎁 Nhập Code</button>
       </div>
 
@@ -73,9 +78,10 @@
         </div>
         <label class="checkbox-inline">
           <input id="newGameAllowDrag" type="checkbox" />
-          <span>Game có thao tác kéo thả (Drag &amp; Drop)</span>
+          <span>Game có kéo thả / Joystick né chiêu (Drag &amp; Roguelike)</span>
         </label>
         <textarea id="newGameNotes" rows="3" placeholder="Note đặc tính riêng cho AI (VD: Thanh nhiệm vụ nằm góc trên trái; Bấm bỏ qua góc phải; Không mở Đấu trường trước Lv.15...)"></textarea>
+        <textarea id="newGameLearnedNotes" rows="3" placeholder="Kinh nghiệm AI tự học & bạn đã dạy sau các lần chạy (tự động cập nhật; có thể sửa/xóa khi cần)..."></textarea>
         <textarea id="newGameGiftcodeGuide" rows="2" placeholder="Note hướng dẫn vào chỗ nhập code (tùy chọn, VD: Sảnh Phúc Lợi -> Mã Kích Hoạt -> nhập code -> Nhận Thưởng)"></textarea>
         <div class="add-game-actions">
           <button id="btnSaveNewGame" type="button" class="btn-mini btn-save-game">Lưu hồ sơ game</button>
@@ -83,7 +89,7 @@
         </div>
       </div>
 
-      <div id="urlGroup" class="form-group">
+      <div id="urlGroup" class="form-group hidden">
         <label for="gameUrl">URL Game</label>
         <input id="gameUrl" type="text" placeholder="https://play.choingay.vn/2100" />
       </div>
@@ -95,12 +101,12 @@
         </div>
       </div>
 
-      <div id="gameProfileSummary" class="profile-summary">Dọc 9:16 · Tiếng Việt · Chưa có Note riêng</div>
+      <div id="gameProfileSummary" class="profile-summary hidden">Dọc 9:16 · Tiếng Việt · Chưa có Note riêng</div>
 
       <div class="form-row">
         <div id="durationGroup" class="form-group">
           <label for="durationMin">Thời lượng (phút)</label>
-          <input id="durationMin" type="number" min="1" max="60" value="5" />
+          <input id="durationMin" type="number" min="1" max="240" value="5" />
         </div>
         <div id="giftcodeDelayGroup" class="form-group hidden">
           <label for="giftcodeDelaySec">Chờ mỗi mã (giây)</label>
@@ -158,12 +164,6 @@
         <span>Trình duyệt game đã mở. Hãy đăng nhập (nếu cần) tới màn hình <strong>Bắt đầu game</strong> rồi bấm nút dưới:</span>
         <button id="btnConfirmReady" type="button" class="btn btn-cyan">▶ BẮT ĐẦU AUTO-PLAY</button>
       </div>
-
-      <div class="actions">
-        <button id="btnStart" type="button" class="btn btn-green">▶ MỞ GAME</button>
-        <button id="btnPause" type="button" class="btn btn-amber" disabled>⏸ TẠM DỪNG</button>
-        <button id="btnStop" type="button" class="btn btn-red" disabled>⏹ DỪNG</button>
-      </div>
     </section>
 
     <!-- Cột phải: Theo dõi trực tiếp -->
@@ -211,6 +211,33 @@
               <div class="empty-note">Không có cảnh báo.</div>
             </div>
           </div>
+        </div>
+      </div>
+
+      <div id="feedbackPanel" class="feedback-panel hidden">
+        <div class="feedback-head">
+          <strong>🧠 AI Tự Học &amp; Hỏi Phản Hồi Sau Phiên</strong>
+          <span id="feedbackBadge" class="pill pill-amber">Chờ phản hồi</span>
+        </div>
+        <div id="feedbackSummary" class="feedback-summary"></div>
+        <div id="feedbackLearnedWrap" class="feedback-section hidden">
+          <div class="feedback-label">AI đã tự rút kinh nghiệm &amp; ghi nhớ:</div>
+          <ul id="feedbackLearnedList" class="feedback-learned-list"></ul>
+        </div>
+        <div id="feedbackInterventionsWrap" class="feedback-section hidden">
+          <div class="feedback-label">✋ Thao tác tay bạn đã can thiệp (<span id="feedbackInterventionsCount">0</span> lần) — Giải thích để AI học:</div>
+          <div id="feedbackInterventions" class="feedback-interventions"></div>
+        </div>
+        <div id="feedbackQuestionsWrap" class="feedback-section hidden">
+          <div class="feedback-label">AI chưa rõ những điểm sau — nhờ bạn giải thích:</div>
+          <div id="feedbackQuestions" class="feedback-questions"></div>
+        </div>
+        <div class="feedback-section">
+          <label for="feedbackGeneralNote" class="feedback-label">Dạy thêm / góp ý cho AI ở lần chạy sau:</label>
+          <textarea id="feedbackGeneralNote" rows="2" placeholder="VD: Khi thấy bảng X thì bấm nút Y; màn boss không chạy lên trên..."></textarea>
+        </div>
+        <div class="feedback-actions">
+          <button id="btnSubmitFeedback" type="button" class="btn btn-cyan">💾 Lưu &amp; Dạy AI cho lần chạy sau</button>
         </div>
       </div>
 

@@ -4,7 +4,10 @@ let cachedFlashModels = null;
 const retiredModels = new Set(['gemini-2.5-flash', 'gemini-2.5-flash-lite']);
 const slotCooldownUntil = new Map(); // key: `${providerTag}::${model}` -> timestamp ms
 const slotRecentCalls = new Map();   // key: `${providerTag}::${model}` -> number[] (timestamps in 60s)
-const PREFERRED_LITE_MODELS = ['gemini-3.5-flash-lite', 'gemini-3.1-flash-lite'];
+const keyRecentCalls = new Map();    // key: `${providerTag}` -> number[] (timestamps in 60s across all models)
+const keyTotalCalls = new Map();     // key: `${providerTag}` -> lifetime call count in process
+let geminiKeyCursor = 0;
+const PREFERRED_LITE_MODELS = ['gemini-3.1-flash-lite-preview', 'gemini-3.5-flash-lite'];
 
 function keyTag(key) {
   if (!key) return 'none';
@@ -15,39 +18,48 @@ function slotId(tag, model) {
   return `${tag}::${model}`;
 }
 
-function getSlotRpm(id, now = Date.now()) {
-  const arr = slotRecentCalls.get(id);
+function pruneRecent(map, key, now = Date.now()) {
+  const arr = map.get(key);
   if (!arr) return 0;
   while (arr.length > 0 && now - arr[0] >= 60000) arr.shift();
   return arr.length;
 }
 
-function recordSlotCall(id, now = Date.now()) {
-  const arr = slotRecentCalls.get(id) || [];
-  while (arr.length > 0 && now - arr[0] >= 60000) arr.shift();
-  arr.push(now);
-  slotRecentCalls.set(id, arr);
+function getSlotRpm(id, now = Date.now()) {
+  return pruneRecent(slotRecentCalls, id, now);
 }
 
-function isSlotAvailable(tag, model, now = Date.now(), maxPerSlotRpm = 13) {
+function getKeyRpm(tag, now = Date.now()) {
+  return pruneRecent(keyRecentCalls, tag, now);
+}
+
+function recordSlotCall(id, tag, now = Date.now()) {
+  for (const [m, k] of [[slotRecentCalls, id], [keyRecentCalls, tag]]) {
+    const arr = m.get(k) || [];
+    while (arr.length > 0 && now - arr[0] >= 60000) arr.shift();
+    arr.push(now);
+    m.set(k, arr);
+  }
+  keyTotalCalls.set(tag, (keyTotalCalls.get(tag) || 0) + 1);
+}
+
+function isSlotAvailable(tag, model, now = Date.now(), maxPerSlotRpm = 12) {
   if (!model || retiredModels.has(model)) return false;
   const id = slotId(tag, model);
   if ((slotCooldownUntil.get(id) || 0) > now) return false;
   return getSlotRpm(id, now) < maxPerSlotRpm;
 }
 
-export async function getFlashModelCandidates(apiKey, preferredModel) {
-  if (!apiKey) return [...PREFERRED_LITE_MODELS];
-  const now = Date.now();
-  const tag = keyTag(apiKey);
-  const isAvailable = (m) => isSlotAvailable(tag, m, now, 13);
-  if (cachedFlashModels) return cachedFlashModels.filter(isAvailable);
+export async function getFlashModelCandidates(apiKeys, preferredModel) {
+  const keys = (Array.isArray(apiKeys) ? apiKeys : [apiKeys]).filter(Boolean);
+  if (keys.length === 0) return [...PREFERRED_LITE_MODELS];
+  const notRetired = (m) => m && !retiredModels.has(m);
+  if (cachedFlashModels) return cachedFlashModels.filter(notRetired);
 
   const preferredOrder = [
     preferredModel,
-    'gemini-3.5-flash-lite',
-    'gemini-3.1-flash-lite',
     'gemini-3.1-flash-lite-preview',
+    'gemini-3.5-flash-lite',
     'gemini-flash-lite-latest',
     'gemini-3.5-flash',
     'gemini-3.6-flash',
@@ -55,39 +67,46 @@ export async function getFlashModelCandidates(apiKey, preferredModel) {
     'gemini-flash-latest',
   ].filter(Boolean);
 
-  try {
-    const res = await fetch(
-      `https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(apiKey)}`,
-      { signal: AbortSignal.timeout(8000) }
-    );
-    if (!res.ok) return [...new Set(preferredOrder)].filter(isAvailable);
-    const data = await res.json();
-    const apiModels = (data.models || [])
-      .filter(
-        (m) =>
-          (m.supportedGenerationMethods || []).includes('generateContent') &&
-          /flash/i.test(m.name) &&
-          !/image|tts|audio|live|thinking|omni|2\.5/i.test(m.name)
-      )
-      .map((m) => m.name.replace(/^models\//, ''))
-      .filter((m) => !retiredModels.has(m));
-    const prioritized = preferredOrder.filter((m) => apiModels.includes(m));
-    const remaining = apiModels.filter((m) => !prioritized.includes(m) && !/preview/i.test(m));
-    cachedFlashModels = [...new Set([...prioritized, ...remaining, ...apiModels])];
-    return cachedFlashModels.filter(isAvailable);
-  } catch {
-    return [...new Set(preferredOrder)].filter(isAvailable);
+  for (const apiKey of keys) {
+    try {
+      const res = await fetch(
+        `https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(apiKey)}`,
+        { signal: AbortSignal.timeout(6000) }
+      );
+      if (!res.ok) continue;
+      const data = await res.json();
+      const apiModels = (data.models || [])
+        .filter(
+          (m) =>
+            (m.supportedGenerationMethods || []).includes('generateContent') &&
+            /flash/i.test(m.name) &&
+            !/image|tts|audio|live|thinking|omni|2\.5/i.test(m.name)
+        )
+        .map((m) => m.name.replace(/^models\//, ''))
+        .filter((m) => !retiredModels.has(m));
+      const prioritized = preferredOrder.filter((m) => apiModels.includes(m));
+      const remaining = apiModels.filter((m) => !prioritized.includes(m) && !/preview/i.test(m));
+      cachedFlashModels = [...new Set([...prioritized, ...remaining, ...apiModels])];
+      return cachedFlashModels.filter(notRetired);
+    } catch {
+      continue;
+    }
   }
+  return [...new Set(preferredOrder)].filter(notRetired);
 }
 
-function describeModuleRule(mod, rank, elapsedSec, durationSeconds) {
+function describeModuleRule(mod, rank, elapsedSec, durationSeconds, isRoguelikeMode = false) {
   const opts = mod.options || {};
   switch (mod.id) {
     case 'main_quest':
       return `[ƯU TIÊN #${rank} - NHIỆM VỤ CHÍNH TUYẾN]:
    - Tìm thanh "Chính Tuyến" / ô "Nhiệm vụ" chính (thường ở giữa dưới hoặc góc trên trái tùy game).
    - Nếu thấy thông báo "vượt ải", "đạt ải", "đạt level/cấp XX mở", "chưa mở khóa" -> đặt state="quest_blocked" để nhường sang ưu tiên tiếp theo.
-   - Nếu có "(Hoàn thành)" hoặc nhân vật đứng yên -> state="quest_bar", click chính giữa thanh/ô nhiệm vụ chính đó. Đang auto-đánh -> state="combat", action="wait".`;
+   - Nếu có "(Hoàn thành)" hoặc nhân vật đứng yên ở màn chính -> state="quest_bar", click chính giữa thanh/ô nhiệm vụ chính đó.${
+     isRoguelikeMode
+       ? ' Khi đang trong trận chiến Roguelike có joystick -> KHÔNG trả action="wait" để đứng yên; hãy dùng action="move" hoặc "drag" điều khiển joystick di chuyển né skill/quái!'
+       : ' Đang auto-đánh -> state="combat", action="wait".'
+   }`;
 
     case 'upgrade_power': {
       const burstRule = opts.burstRedDot !== false
@@ -135,6 +154,7 @@ export function buildDynamicPrompt({
   language = 'vi',
   allowDrag = false,
   aiNotes = '',
+  learnedNotes = '',
   modules,
   elapsedSec,
   durationSeconds,
@@ -152,9 +172,18 @@ export function buildDynamicPrompt({
   const eventEnabled = isEnabled('claim_events');
   const shopEnabled = isEnabled('scout_shop');
 
+  const isRoguelikeMode =
+    Boolean(allowDrag) ||
+    /roguelike|joystick|né\s*(chiêu|skill|đạn)|lên\s*xuống\s*qua\s*lại|di\s*chuyển|wasd|mũi\s*tên/i.test(
+      aiNotes || ''
+    );
+  const canDragOrMove = Boolean(allowDrag) || isRoguelikeMode;
+
   const moduleRules =
     enabledModules.length > 0
-      ? enabledModules.map((m, idx) => describeModuleRule(m, idx + 1, elapsedSec, durationSeconds)).join('\n')
+      ? enabledModules
+          .map((m, idx) => describeModuleRule(m, idx + 1, elapsedSec, durationSeconds, isRoguelikeMode))
+          .join('\n')
       : `[ƯU TIÊN #1]: Chỉ làm theo vòng vàng hướng dẫn NPC và đóng popup nạp tiền.`;
 
   const disabledNotes = [];
@@ -195,17 +224,37 @@ export function buildDynamicPrompt({
 
   const langHint =
     language === 'zh'
-      ? 'Ngôn ngữ game là Tiếng Trung (chú ý nút 開始遊戲/挑戰/任務/領取/跳過/一鍵裝備; tránh nạp tiền 儲值/首充/購買).'
+      ? 'Ngôn ngữ game là Tiếng Trung (chú ý nút 開始遊戲/开始游戏/开战/挑戰/挑战/任務/任务/領取/领取/跳過/跳过/選擇/选择/一鍵裝備; tránh nạp tiền 儲值/充值/首充/購買/购买).'
       : language === 'en'
       ? 'Ngôn ngữ game là Tiếng Anh (Start/Quest/Battle/Claim/Skip/Equip; tránh Purchase/Top-up/Shop buy).'
       : 'Ngôn ngữ game là Tiếng Việt.';
 
-  const dragHint = allowDrag
-    ? 'Nếu hướng dẫn/gameplay yêu cầu KÉO THẢ (VD kéo tướng từ A sang B): dùng action="drag", điền x_norm/y_norm (điểm bắt đầu) và to_x_norm/to_y_norm (điểm đích).'
+  const dragHint = canDragOrMove
+    ? isRoguelikeMode
+      ? [
+          'ĐIỀU KHIỂN DI CHUYỂN & VÒNG LẶP 1 MÀN ROGUELIKE:',
+          '- ĐIỀU KHIỂN JOYSTICK: Thấy joystick ảo tròn / 4 mũi tên (thường ở vùng dưới giữa màn hình, VD x_norm≈500, y_norm≈790) hoặc cần di chuyển:',
+          '  + Dùng action="move", đặt "move_dir" ("up"|"down"|"left"|"right"|"up_left"|"up_right"|"down_left"|"down_right"), điền x_norm/y_norm = TÂM joystick (nếu thấy), và "hold_ms" (450..750 khi né đạn; 900..1100 khi đi hết phòng qua EXIT).',
+          '  + Hoặc action="drag" với x_norm/y_norm = tâm joystick, to_x_norm/to_y_norm = lệch ~130 đơn vị, hold_ms=550.',
+          '- NGUYÊN TẮC SINH TỒN SỐ 1 (GIỮ KHOẢNG CÁCH, CẤM LAO VÀO BOSS/QUÁI):',
+          '  + Nhân vật TỰ BẮN TẦM XA — KHÔNG cần chạy lại gần quái/Boss! Đụng thân Boss hoặc quái sẽ tụt máu rất nhanh.',
+          '  + Quái & Boss (kể cả Boss Slime tím khổng lồ, quái có thanh máu hoặc đạn bay) luôn ở NỬA TRÊN / GIỮA sân. Khi thấy BẤT KỲ quái, Boss, thanh máu hay đạn bay nào trên màn hình: TUYỆT ĐỐI KHÔNG chọn "up" đâm thẳng lên trên!',
+          '  + Luôn giữ nhân vật ở NỬA DƯỚI sân: ưu tiên chạy ngang hoặc lùi chéo xuống ("left", "right", "down_left", "down_right", "down") để né đạn và giữ khoảng cách an toàn. Nếu đang đứng sát Boss hoặc giữa sân -> lập tức chạy "down" / "down_left" / "down_right" lùi xuống dưới!',
+          '- KÍCH HOẠT ĐẦU MÀN (CHỈ 1 LẦN): Chỉ nhích chéo nhẹ ("up_left" hoặc "up_right", hold_ms=400) KHI nhân vật vừa mới vào tầng đứng yên trên bục xanh và CHƯA thấy quái/Boss/đạn. Nếu bước trước đã di chuyển rồi thì KHÔNG lặp lại bước này.',
+          '- GIAI ĐOẠN 2 (POPUP QUÁI MỚI): Hiện bảng cảnh báo tạm dừng trận (VD ">>> 新怪出现 <<<") -> state="popup", action="click" đóng ngay.',
+          '- GIAI ĐOẠN 3 (NHẶT CẦU TÍM / HỘP CỨU TRỢ XANH-VÀNG — KHI KHÔNG CÓ QUÁI/BOSS): Khi đã sạch quái (không còn thanh máu Boss/quái hay đạn bay) mà thấy hộp/rương cứu trợ (hộp màu vàng hoặc xanh, thường có vòng tròn sáng dưới đất hoặc chữ đếm ngược kiểu "00:xx后消失") HOẶC cầu tím phát sáng -> dùng action="move" hướng thẳng về phía hộp cứu trợ / vòng sáng / cầu đó ("up", "up_left", "up_right", "left", "right", "down_left", "down_right", hold_ms=900) để nhân vật tự chạy vào nhặt! (Lưu ý: không nhầm Boss tím hoặc đạn tím là cầu nâng cấp).',
+          '- GIAI ĐOẠN 4 (CHỌN 1 TRONG 3 THẺ KỸ NĂNG): Mở bảng 3 thẻ (VD "点击使用星辉石强化一个技能") -> dừng chạy, action="click" chọn 1 thẻ (ưu tiên nhãn "最多玩家选择", tránh bấm "刷新").',
+          '- GIAI ĐOẠN 5 (QUA CỬA EXIT): Khi thấy chữ "CONGRATULATIONS" và cửa "EXIT" phát sáng phía trên (sạch quái) -> action="move", move_dir="up" (hold_ms=1100) vào cửa EXIT.',
+          '- GIAI ĐOẠN 6 (CHUYỂN TẦNG): Màn đen vòng xoay loading -> state="loading", action="wait".',
+        ].join('\n')
+      : 'Nếu hướng dẫn/gameplay yêu cầu KÉO THẢ (VD kéo tướng từ A sang B): dùng action="drag", điền x_norm/y_norm (điểm bắt đầu), to_x_norm/to_y_norm (điểm đích), và hold_ms (200 nếu thả ngay, 700 nếu cần giữ).'
     : '';
 
   const customNoteBlock = aiNotes
     ? `\nĐẶC TÍNH RIÊNG CỦA GAME "${gameName || 'này'}" (ƯU TIÊN TUÂN THỦ):\n${aiNotes}\n`
+    : '';
+  const learnedBlock = learnedNotes
+    ? `\nKINH NGHIỆM AI ĐÃ HỌC TỪ CÁC LẦN CHẠY & NGƯỜI DÙNG DẠY (ÁP DỤNG NGAY):\n${learnedNotes}\n`
     : '';
 
   const isMuMu = platform === 'mumu';
@@ -216,11 +265,13 @@ export function buildDynamicPrompt({
     ? '- Vào game: nếu đang ở màn hình tải / Đăng nhập / Chọn Server / Tạo nhân vật -> bấm nút bắt đầu / xác nhận.'
     : `- Trang chủ cổng game: tìm đúng game "${gameName || 'đang chọn'}" và bấm "Chơi ngay" 1 lần. Màn Server/Tạo nhân vật: bấm "Bắt đầu game"/"Tạo nhân vật".`;
   const backHint = isMuMu ? ' (hoặc dùng action="back" nếu kẹt popup không thấy nút X)' : '';
-  const actionList = [allowDrag ? 'click|drag' : 'click', ...(isMuMu ? ['back'] : []), 'wait'].join('|');
-  const dragSchema = allowDrag ? ',"to_x_norm":number|null,"to_y_norm":number|null' : '';
+  const actionList = [canDragOrMove ? (isRoguelikeMode ? 'click|move|drag' : 'click|drag') : 'click', ...(isMuMu ? ['back'] : []), 'wait'].join('|');
+  const dragSchema = canDragOrMove
+    ? ',"to_x_norm":number|null,"to_y_norm":number|null,"move_dir":"up|down|left|right|up_left|up_right|down_left|down_right"|null,"hold_ms":number|null'
+    : '';
 
-  return `AI QA KKL Auto chơi game "${gameName || 'Game'}" (${isMuMu ? 'Giả lập MuMu' : 'Web H5'}, ${orientation === 'landscape' ? 'màn ngang 16:9' : 'màn dọc 9:16'}, ${viewport.width}x${viewport.height}, ${Math.round(durationSeconds / 60)}p). ${regionHint} ${langHint} ${dragHint}
-${customNoteBlock}
+  return `AI QA KKL Auto chơi game "${gameName || 'Game'}" (${isMuMu ? 'Giả lập MuMu' : 'Web H5'}, ${orientation === 'landscape' ? 'màn ngang 16:9' : 'màn dọc 9:16'}, ${viewport.width}x${viewport.height}, ${Math.round(durationSeconds / 60)}p). ${regionHint} ${langHint}
+${dragHint ? `${dragHint}\n` : ''}${customNoteBlock}${learnedBlock}
 LỚP NỀN BẮT BUỘC (LUÔN CAO HƠN CÁC MỤC BÊN DƯỚI):
 - Tải game ("đang khởi tạo", "đang tải", %): state="loading", action="wait".
 ${entryLine}
@@ -242,55 +293,103 @@ Trả JSON chuẩn (tọa độ chuẩn hóa 0..1000, trái->phải 0..1000, tr�
 {"state":"${allowedStates}","detected_level":number|null,"action":"${actionList}","x_norm":number,"y_norm":number${dragSchema},"repeat_clicks":number,"extra_clicks":[{"x_norm":number,"y_norm":number,"delay_ms":number}]|null,"uncertain_note":string|null,"reason":"ngắn gọn tiếng Việt"}`;
 }
 
-async function tryGeminiSlots({ geminiKeys, modelRef, prompt, base64Jpg, errSummary }) {
+export function selectBalancedSlots({ keys, models, providerPrefix, maxPerSlotRpm, cursorOffset = 0, now = Date.now() }) {
+  const n = keys.length;
+  if (n === 0 || models.length === 0) return [];
+
+  // Xep hang key theo muc tai 60s thap nhat -> tong luot goi it nhat -> round-robin offset
+  const rankedKeys = keys
+    .map((key, idx) => {
+      const tag = `${providerPrefix}:${keyTag(key)}`;
+      return {
+        key,
+        tag,
+        keyRpm: getKeyRpm(tag, now),
+        total: keyTotalCalls.get(tag) || 0,
+        rrRank: (idx - (cursorOffset % n) + n) % n,
+      };
+    })
+    .sort((a, b) => a.keyRpm - b.keyRpm || a.total - b.total || a.rrRank - b.rrRank);
+
+  // Dan deu vong qua tung key truoc khi sang model thu 2 de tranh don tai vao 1 key
+  const out = [];
+  for (let mIdx = 0; mIdx < models.length; mIdx += 1) {
+    const modelName = models[mIdx];
+    for (const kInfo of rankedKeys) {
+      if (isSlotAvailable(kInfo.tag, modelName, now, maxPerSlotRpm)) {
+        out.push({
+          key: kInfo.key,
+          tag: kInfo.tag,
+          modelName,
+          rpm: getSlotRpm(slotId(kInfo.tag, modelName), now),
+          keyRpm: kInfo.keyRpm,
+        });
+      }
+    }
+  }
+  return out;
+}
+
+function classifyGemini429CooldownMs(errText) {
+  if (/perday|per_day|daily|rpd|GenerateRequestsPerDay/i.test(errText || '')) {
+    return { ms: 600000, kind: '429_RPD' }; // Het quota ngay -> nghi 10 phut
+  }
+  return { ms: 60000, kind: '429_RPM' }; // Qua tai RPM phut -> nghi 60 giay
+}
+
+async function tryGeminiSlots({ geminiKeys, modelRef, prompt, base64Jpg = null, maxOutputTokens = 240, errSummary }) {
   if (!geminiKeys.length) return null;
   const now = Date.now();
-  const discovered = await getFlashModelCandidates(geminiKeys[0], modelRef.current);
+  const discovered = await getFlashModelCandidates(geminiKeys, modelRef.current);
   const liteModels = [...new Set([...PREFERRED_LITE_MODELS, ...discovered.filter((m) => /lite/i.test(m))])].filter(
     (m) => !retiredModels.has(m)
   );
   const fallbackModels = discovered.filter((m) => !liteModels.includes(m) && !retiredModels.has(m));
 
-  // Xoay đều giữa các slot (Key x LiteModel) theo RPM 60s thấp nhất trước để chia tải & tránh đụng 15 RPM/model
-  const liteSlots = [];
-  for (const modelName of liteModels) {
-    for (const key of geminiKeys) {
-      const tag = `gem:${keyTag(key)}`;
-      if (isSlotAvailable(tag, modelName, now, 13)) {
-        liteSlots.push({ key, tag, modelName, rpm: getSlotRpm(slotId(tag, modelName), now) });
-      }
-    }
-  }
-  liteSlots.sort((a, b) => a.rpm - b.rpm);
+  // Giu tran dung Free Tier trong Google AI Studio: Lite <= 12 RPM/slot, Flash thuong <= 4 RPM/slot
+  const targetMaxRpm = Number(modelRef.maxRpm);
+  const litePerSlotCap =
+    geminiKeys.length === 1 && targetMaxRpm > 15
+      ? Math.min(25, targetMaxRpm)
+      : 12;
+  const fallbackPerSlotCap = 4;
 
-  const fallbackSlots = [];
-  for (const modelName of fallbackModels.slice(0, 4)) {
-    for (const key of geminiKeys) {
-      const tag = `gem:${keyTag(key)}`;
-      if (isSlotAvailable(tag, modelName, now, 5)) {
-        fallbackSlots.push({ key, tag, modelName, rpm: getSlotRpm(slotId(tag, modelName), now) });
-      }
-    }
-  }
-  fallbackSlots.sort((a, b) => a.rpm - b.rpm);
+  const cursor = geminiKeyCursor;
+  geminiKeyCursor = (geminiKeyCursor + 1) % geminiKeys.length;
 
-  const slotsToTry = [...liteSlots, ...fallbackSlots].slice(0, 10);
+  const liteSlots = selectBalancedSlots({
+    keys: geminiKeys,
+    models: liteModels,
+    providerPrefix: 'gem',
+    maxPerSlotRpm: litePerSlotCap,
+    cursorOffset: cursor,
+    now,
+  });
+
+  const fallbackSlots = selectBalancedSlots({
+    keys: geminiKeys,
+    models: fallbackModels.slice(0, 4),
+    providerPrefix: 'gem',
+    maxPerSlotRpm: fallbackPerSlotCap,
+    cursorOffset: cursor,
+    now,
+  });
+
+  const slotsToTry = [...liteSlots, ...fallbackSlots].slice(0, Math.max(10, geminiKeys.length * 3));
   if (slotsToTry.length === 0) {
     errSummary.push('Gemini:all_slots_cooldown');
     return null;
   }
 
+  const parts = [{ text: prompt }];
+  if (base64Jpg) {
+    parts.push({ inlineData: { mimeType: 'image/jpeg', data: base64Jpg } });
+  }
   const body = {
-    contents: [
-      {
-        parts: [
-          { text: prompt },
-          { inlineData: { mimeType: 'image/jpeg', data: base64Jpg } },
-        ],
-      },
-    ],
+    contents: [{ parts }],
     generationConfig: {
       temperature: 0.1,
+      maxOutputTokens,
       responseMimeType: 'application/json',
     },
   };
@@ -307,11 +406,11 @@ async function tryGeminiSlots({ geminiKeys, modelRef, prompt, base64Jpg, errSumm
           'x-goog-api-key': key,
         },
         body: JSON.stringify(body),
-        signal: AbortSignal.timeout(12000),
+        signal: AbortSignal.timeout(8000),
       });
 
       if (res.ok) {
-        recordSlotCall(id);
+        recordSlotCall(id, tag);
         if (/lite/i.test(modelName)) modelRef.current = modelName;
         const data = await res.json();
         const rawText = data?.candidates?.[0]?.content?.parts?.[0]?.text || '{}';
@@ -328,21 +427,26 @@ async function tryGeminiSlots({ geminiKeys, modelRef, prompt, base64Jpg, errSumm
         };
       }
 
+      const errText = await res.text().catch(() => '');
+      let statusLabel = String(res.status);
       if (res.status === 404) {
         retiredModels.add(modelName);
       } else if (res.status === 429) {
-        slotCooldownUntil.set(id, Date.now() + 600000);
+        const cd = classifyGemini429CooldownMs(errText);
+        slotCooldownUntil.set(id, Date.now() + cd.ms);
+        statusLabel = cd.kind;
+      } else if (res.status === 503) {
+        slotCooldownUntil.set(id, Date.now() + 15000);
       }
-      await res.text().catch(() => '');
-      errSummary.push(`${modelName}(${keyTag(key)}):${res.status}`);
+      errSummary.push(`${modelName}(${keyTag(key)}):${statusLabel}`);
       if (res.status === 404 || res.status === 429 || res.status === 503) {
-        await new Promise((r) => setTimeout(r, 250));
         continue;
       }
       throw new Error(`Gemini API ${res.status} (${modelName})`);
     } catch (err) {
       if (err.name === 'TimeoutError' || err.name === 'AbortError') {
-        errSummary.push(`${modelName}:timeout`);
+        slotCooldownUntil.set(id, Date.now() + 15000);
+        errSummary.push(`${modelName}(${keyTag(key)}):timeout`);
         continue;
       }
       throw err;
@@ -351,7 +455,7 @@ async function tryGeminiSlots({ geminiKeys, modelRef, prompt, base64Jpg, errSumm
   return null;
 }
 
-async function tryOpenAiSlots({ openaiKeys, openaiModel, modelRef, prompt, base64Jpg, errSummary }) {
+async function tryOpenAiSlots({ openaiKeys, openaiModel, modelRef, prompt, base64Jpg = null, maxOutputTokens = 240, errSummary }) {
   if (!openaiKeys.length) return null;
   const now = Date.now();
   const modelName = openaiModel || 'gpt-4.1-mini';
@@ -375,21 +479,23 @@ async function tryOpenAiSlots({ openaiKeys, openaiModel, modelRef, prompt, base6
         body: JSON.stringify({
           model: modelName,
           temperature: 0.1,
-          max_tokens: 240,
+          max_tokens: maxOutputTokens,
           response_format: { type: 'json_object' },
           messages: [
             {
               role: 'user',
-              content: [
-                { type: 'text', text: prompt },
-                {
-                  type: 'image_url',
-                  image_url: {
-                    url: `data:image/jpeg;base64,${base64Jpg}`,
-                    detail: 'high',
-                  },
-                },
-              ],
+              content: base64Jpg
+                ? [
+                    { type: 'text', text: prompt },
+                    {
+                      type: 'image_url',
+                      image_url: {
+                        url: `data:image/jpeg;base64,${base64Jpg}`,
+                        detail: 'high',
+                      },
+                    },
+                  ]
+                : prompt,
             },
           ],
         }),
@@ -397,7 +503,7 @@ async function tryOpenAiSlots({ openaiKeys, openaiModel, modelRef, prompt, base6
       });
 
       if (res.ok) {
-        recordSlotCall(id);
+        recordSlotCall(id, `oai:${keyTag(key)}`);
         const data = await res.json();
         const rawText = data?.choices?.[0]?.message?.content || '{}';
         const usage = data?.usage || {};
@@ -414,12 +520,15 @@ async function tryOpenAiSlots({ openaiKeys, openaiModel, modelRef, prompt, base6
         };
       }
 
+      const errText = await res.text().catch(() => '');
       if (res.status === 429) {
-        slotCooldownUntil.set(id, Date.now() + 60000);
+        const isNoCredit = /credit_balance_exhausted|insufficient_quota/i.test(errText);
+        slotCooldownUntil.set(id, Date.now() + (isNoCredit ? 1800000 : 60000));
+        errSummary.push(`openai/${modelName}:${isNoCredit ? 'no_credit' : '429'}`);
+        continue;
       }
-      await res.text().catch(() => '');
       errSummary.push(`openai/${modelName}:${res.status}`);
-      if (res.status === 429 || res.status === 503) continue;
+      if (res.status === 503) continue;
       throw new Error(`OpenAI API ${res.status} (${modelName})`);
     } catch (err) {
       if (err.name === 'TimeoutError' || err.name === 'AbortError') {
@@ -432,7 +541,7 @@ async function tryOpenAiSlots({ openaiKeys, openaiModel, modelRef, prompt, base6
   return null;
 }
 
-export async function callVisionJson({ apiKey, modelRef, prompt, base64Jpg }) {
+export async function callVisionJson({ apiKey, modelRef, prompt, base64Jpg = null, maxOutputTokens = 240 }) {
   const geminiKeys = (modelRef.geminiApiKeys?.length ? modelRef.geminiApiKeys : apiKey ? [apiKey] : []).filter(Boolean);
   const openaiKeys = (modelRef.openaiApiKeys || []).filter(Boolean);
   const strategy = modelRef.visionStrategy || (geminiKeys.length > 0 && openaiKeys.length > 0 ? 'auto_fallback' : geminiKeys.length > 0 ? 'gemini_only' : 'openai_only');
@@ -448,6 +557,7 @@ export async function callVisionJson({ apiKey, modelRef, prompt, base64Jpg }) {
       modelRef,
       prompt,
       base64Jpg,
+      maxOutputTokens,
       errSummary,
     });
   } else if (strategy === 'round_robin' && geminiKeys.length > 0 && openaiKeys.length > 0) {
@@ -459,13 +569,14 @@ export async function callVisionJson({ apiKey, modelRef, prompt, base64Jpg }) {
         modelRef,
         prompt,
         base64Jpg,
+        maxOutputTokens,
         errSummary,
       });
       if (!result) {
-        result = await tryGeminiSlots({ geminiKeys, modelRef, prompt, base64Jpg, errSummary });
+        result = await tryGeminiSlots({ geminiKeys, modelRef, prompt, base64Jpg, maxOutputTokens, errSummary });
       }
     } else {
-      result = await tryGeminiSlots({ geminiKeys, modelRef, prompt, base64Jpg, errSummary });
+      result = await tryGeminiSlots({ geminiKeys, modelRef, prompt, base64Jpg, maxOutputTokens, errSummary });
       if (!result) {
         result = await tryOpenAiSlots({
           openaiKeys,
@@ -473,12 +584,13 @@ export async function callVisionJson({ apiKey, modelRef, prompt, base64Jpg }) {
           modelRef,
           prompt,
           base64Jpg,
+          maxOutputTokens,
           errSummary,
         });
       }
     }
   } else if (strategy === 'auto_fallback') {
-    result = await tryGeminiSlots({ geminiKeys, modelRef, prompt, base64Jpg, errSummary });
+    result = await tryGeminiSlots({ geminiKeys, modelRef, prompt, base64Jpg, maxOutputTokens, errSummary });
     if (!result && openaiKeys.length > 0) {
       result = await tryOpenAiSlots({
         openaiKeys,
@@ -486,11 +598,12 @@ export async function callVisionJson({ apiKey, modelRef, prompt, base64Jpg }) {
         modelRef,
         prompt,
         base64Jpg,
+        maxOutputTokens,
         errSummary,
       });
     }
   } else {
-    result = await tryGeminiSlots({ geminiKeys, modelRef, prompt, base64Jpg, errSummary });
+    result = await tryGeminiSlots({ geminiKeys, modelRef, prompt, base64Jpg, maxOutputTokens, errSummary });
   }
 
   if (result) return result;
@@ -509,6 +622,7 @@ export async function askGeminiNextAction({
   language,
   allowDrag,
   aiNotes,
+  learnedNotes = '',
   base64Jpg,
   modules,
   elapsedSec,
@@ -524,6 +638,7 @@ export async function askGeminiNextAction({
     language,
     allowDrag,
     aiNotes,
+    learnedNotes,
     modules,
     elapsedSec,
     durationSeconds,
@@ -590,4 +705,108 @@ Trả JSON (0..1000):
 {"has_blocking_popup":boolean,"dismiss_x_norm":number|null,"dismiss_y_norm":number|null,"still_on_giftcode_screen":boolean,"note":"ngắn gọn"}`;
 
   return callGeminiJson({ apiKey, modelRef, prompt, base64Jpg });
+}
+
+export async function analyzeRunForFeedback({
+  apiKey,
+  modelRef,
+  gameName,
+  aiNotes = '',
+  learnedNotes = '',
+  stopReason = '',
+  totalElapsedSec = 0,
+  maxLevelSeen = 0,
+  uncertainItems = [],
+  humanInterventions = [],
+  fullLogs = [],
+}) {
+  const logs = Array.isArray(fullLogs) ? fullLogs : [];
+  const compactRows = logs.map((l) => {
+    const coord =
+      l.x != null
+        ? `(${l.x},${l.y}${l.to_x != null ? `->${l.to_x},${l.to_y}` : ''}${l.move_dir ? ` [${l.move_dir}]` : ''})`
+        : '';
+    return `#${l.step} ${l.elapsedSec}s [${l.state}->${l.action}]${coord}: ${String(l.reason || l.error || '').slice(0, 120)}`;
+  });
+
+  // Giu toi da ~65 dong tieu bieu (dau + loi/phan van + cuoi) de prompt nhe
+  let sampleLines = compactRows;
+  if (compactRows.length > 65) {
+    const head = compactRows.slice(0, 18);
+    const midHighlights = compactRows
+      .slice(18, -28)
+      .filter((line) => /error|chống lao|kẹt|phân vân|popup|exit|cầu|hộp|tăng|bỏ qua|chờ/i.test(line))
+      .slice(0, 20);
+    const tail = compactRows.slice(-28);
+    sampleLines = [...head, '...(rut gon)...', ...midHighlights, '...(phan cuoi)...', ...tail];
+  }
+
+  const uncertainText =
+    uncertainItems.length > 0
+      ? uncertainItems.map((u) => `- ${u.elapsedSec}s [Step ${u.step}]: ${u.note}`).join('\n')
+      : 'Khong co';
+
+  const interventionsText =
+    Array.isArray(humanInterventions) && humanInterventions.length > 0
+      ? humanInterventions
+          .slice(0, 15)
+          .map((h) => {
+            const act =
+              h.kind === 'drag'
+                ? `Keo (${h.x},${h.y})->(${h.toX},${h.toY}) [${h.dir}] ${h.holdMs || 0}ms`
+                : h.kind === 'key'
+                ? `Phim [${h.key}]`
+                : `Click (${h.x},${h.y})`;
+            return `- ${h.id} (${h.elapsedSec}s sau Step ${h.stepAfter}, man hinh: ${h.screenState}, bot truoc do: ${String(h.lastBotAction || '').slice(0, 70)}): ${act}`;
+          })
+          .join('\n')
+      : 'Khong co';
+
+  const prompt = `Ban la AI QA Reviewer tu rut kinh nghiem sau 1 phien auto choi game "${gameName || 'Game'}".
+Thong tin phien:
+- Thoi gian chay: ${totalElapsedSec}s | Ly do dung: ${stopReason} | Level cao nhat: ${maxLevelSeen || 'chua doc duoc'} | Tong buoc: ${logs.length}
+- Note goc cua nguoi dung: ${aiNotes || 'Chua co'}
+- Kinh nghiem da hoc truoc do: ${learnedNotes || 'Chua co'}
+- Cac diem AI phan van:
+${uncertainText}
+- CAC LAN NGUOI DUNG PHAI CAN THIEP BANG TAY (do bot lam sai/bi ket):
+${interventionsText}
+
+Nhat ky thao tac:
+${sampleLines.join('\n')}
+
+NHIEM VU:
+1. "summary": Tom tat ngan gon 2-3 cau tieng Viet ve phien vua chay (diem lam tot, diem bi ket/lap va cac lan nguoi dung phai can thiep tay neu co).
+2. "auto_learned": Toi da 3 quy tac ngan gon, cu the ma AI tu rut ra duoc tu nhat ky tren de lan chay sau khong lap lai sai sot (KHONG lap lai noi dung da co trong Note goc/Kinh nghiem cu; neu khong co bai hoc moi thi de mang rong []).
+3. "questions_for_user": Toi da 3 cau hoi cu the bang tieng Viet hoi lai nguoi dung QA ve nhung nut bam, popup, man hinh hoac thao tac tay nguoi dung da can thiep (neu moi thu chay muot khong co gi can hoi thi de []).
+
+Tra ve JSON chuan:
+{"summary":"...","auto_learned":["..."],"questions_for_user":[{"id":"q1","context":"Step/tinh huong ngan gon","question":"Cau hoi ro rang cho nguoi dung?"}]}`;
+
+  const res = await callVisionJson({
+    apiKey,
+    modelRef,
+    prompt,
+    base64Jpg: null,
+    maxOutputTokens: 700,
+  });
+  const d = res.decision || {};
+  return {
+    summary: String(d.summary || '').trim(),
+    auto_learned: Array.isArray(d.auto_learned)
+      ? d.auto_learned.map((x) => String(x || '').trim()).filter(Boolean).slice(0, 3)
+      : [],
+    questions_for_user: Array.isArray(d.questions_for_user)
+      ? d.questions_for_user
+          .filter((q) => q && q.question)
+          .slice(0, 3)
+          .map((q, idx) => ({
+            id: String(q.id || `q${idx + 1}`),
+            context: String(q.context || '').trim(),
+            question: String(q.question || '').trim(),
+          }))
+      : [],
+    modelUsed: res.modelUsed || modelRef.current,
+    tokens: res.usage?.totalTokens || 0,
+  };
 }

@@ -2,11 +2,14 @@ import fs from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { getGraySize, getVisionSize } from './config.mjs';
 
+let cachedFfmpegPath = null;
+
 export function findFfmpeg() {
+  if (cachedFfmpegPath) return cachedFfmpegPath;
   const wingetPath =
     'C:\\Users\\Admin\\AppData\\Local\\Microsoft\\WinGet\\Packages\\Gyan.FFmpeg.Shared_Microsoft.Winget.Source_8wekyb3d8bbwe\\ffmpeg-9.0.2-full_build-shared\\bin\\ffmpeg.exe';
-  if (fs.existsSync(wingetPath)) return wingetPath;
-  return 'ffmpeg';
+  cachedFfmpegPath = fs.existsSync(wingetPath) ? wingetPath : 'ffmpeg';
+  return cachedFfmpegPath;
 }
 
 function detectImageCodec(buf) {

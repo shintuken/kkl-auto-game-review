@@ -63,6 +63,7 @@ export function normalizeGame(g) {
     language: ['vi', 'zh', 'en'].includes(g.language) ? g.language : 'vi',
     allowDrag: Boolean(g.allowDrag),
     aiNotes: String(g.aiNotes || '').trim(),
+    learnedNotes: String(g.learnedNotes || '').trim(),
     giftcodeGuide: String(g.giftcodeGuide || '').trim(),
   };
 }
@@ -86,6 +87,38 @@ export function saveGames(games) {
   const normalized = (games || []).map(normalizeGame);
   fs.writeFileSync(GAMES_FILE, JSON.stringify(normalized, null, 2), 'utf8');
   return normalized;
+}
+
+export function appendLearnedNotes(gameId, newItems = [], maxLines = 14) {
+  if (!gameId || !Array.isArray(newItems) || newItems.length === 0) return null;
+  const games = loadGames();
+  const idx = games.findIndex((g) => g.id === gameId);
+  if (idx < 0) return null;
+
+  const existingLines = String(games[idx].learnedNotes || '')
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean);
+
+  const seen = new Set(existingLines.map((l) => l.replace(/^[-•*]\s*/, '').toLowerCase()));
+  for (const raw of newItems) {
+    const clean = String(raw || '').replace(/[\r\n]+/g, ' ').trim();
+    if (!clean) continue;
+    const bullet = /^[-•*]/.test(clean) ? clean : `- ${clean}`;
+    const normKey = bullet.replace(/^[-•*]\s*/, '').toLowerCase();
+    if (!seen.has(normKey)) {
+      seen.add(normKey);
+      existingLines.push(bullet);
+    }
+  }
+
+  let trimmed = existingLines.slice(-maxLines);
+  while (trimmed.length > 1 && trimmed.join('\n').length > 1800) {
+    trimmed.shift();
+  }
+  games[idx] = normalizeGame({ ...games[idx], learnedNotes: trimmed.join('\n') });
+  saveGames(games);
+  return games[idx];
 }
 
 export function loadEnvFile(filePath = path.join(ROOT_DIR, '.env')) {
