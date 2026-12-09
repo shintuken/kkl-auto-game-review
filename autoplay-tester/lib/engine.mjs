@@ -37,6 +37,16 @@ function sleep(ms) {
   return new Promise((r) => setTimeout(r, ms));
 }
 
+function getGameRunFolderSlug(gameId, gameName) {
+  const raw = String(gameId || gameName || 'custom-game')
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-z0-9_-]+/g, '-')
+    .replace(/^-+|-+$/g, '');
+  return raw || 'custom-game';
+}
+
 const MOVE_DIR_MAP = {
   up: { label: 'up', dx: 0, dy: -1, keys: ['ArrowUp', 'KeyW'] },
   down: { label: 'down', dx: 0, dy: 1, keys: ['ArrowDown', 'KeyS'] },
@@ -307,7 +317,8 @@ export class KklAutoRunner extends EventEmitter {
     }
 
     const runId = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
-    const runDir = path.join(RUNS_DIR, runId);
+    const gameSlug = getGameRunFolderSlug(gameId, gameName);
+    const runDir = path.join(RUNS_DIR, gameSlug, runId);
     const shotsDir = path.join(runDir, 'screenshots');
     const interventionsDir = path.join(runDir, 'interventions');
     const rawVideoDir = path.join(runDir, 'raw_video');
@@ -1678,7 +1689,8 @@ export class KklAutoRunner extends EventEmitter {
     if (!Array.isArray(codes) || codes.length === 0) throw new Error('Danh sach giftcode dang trong.');
 
     const runId = `gift_${new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19)}`;
-    const runDir = path.join(RUNS_DIR, runId);
+    const gameSlug = getGameRunFolderSlug('', gameName);
+    const runDir = path.join(RUNS_DIR, gameSlug, runId);
     const shotsDir = path.join(runDir, 'screenshots');
     const rawVideoDir = path.join(runDir, 'raw_video');
     fs.mkdirSync(PROFILE_DIR, { recursive: true });

@@ -489,6 +489,11 @@ function renderPostRunFeedback(fb) {
   if (renderedFeedbackKey === key) return;
   renderedFeedbackKey = key;
 
+  const titleEl = panel.querySelector('.feedback-head strong');
+  if (titleEl) {
+    titleEl.textContent = `🧠 AI Tự Học & Hỏi Phản Hồi — ${fb.gameName || 'Game'}${fb.runId ? ` (${fb.runId})` : ''}`;
+  }
+
   const badge = el('feedbackBadge');
   if (badge) {
     badge.textContent = fb.answered ? 'Đã lưu kiến thức cho AI' : 'Chờ bạn phản hồi';
@@ -845,7 +850,7 @@ el('btnSubmitFeedback')?.addEventListener('click', async () => {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         runDir: fb.runDir || lastState?.runDir || '',
-        gameId: fb.gameId || lastState?.gameId || getSelectedGame()?.id || '',
+        gameId: fb.gameId || lastState?.gameId || '',
         answers,
         interventionAnswers,
         generalNote,
