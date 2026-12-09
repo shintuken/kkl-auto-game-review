@@ -1,5 +1,38 @@
 import { getViewport } from './config.mjs';
 
+export function safeParseJson(rawText) {
+  let text = String(rawText || '').trim();
+  if (!text) return {};
+  text = text.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/i, '').trim();
+  try {
+    return JSON.parse(text);
+  } catch {}
+
+  const start = text.indexOf('{');
+  const end = text.lastIndexOf('}');
+  let candidate = start >= 0 && end > start ? text.slice(start, end + 1) : start >= 0 ? `${text.slice(start)}}` : text;
+  candidate = candidate
+    .replace(/,\s*([}\]])/g, '$1')
+    .replace(/([{,]\s*)([a-zA-Z_][a-zA-Z0-9_]*)\s*:/g, '$1"$2":');
+  try {
+    return JSON.parse(candidate);
+  } catch (err) {
+    // Neu chuoi JSON bi cat ngang vi het maxOutputTokens, thu dong ngoac con thieu
+    const quoteCount = (candidate.match(/(?<!\\)"/g) || []).length;
+    let repaired = candidate;
+    if (quoteCount % 2 === 1) repaired += '"';
+    repaired = repaired.replace(/,\s*$/, '');
+    const openBraces = (repaired.match(/{/g) || []).length - (repaired.match(/}/g) || []).length;
+    if (openBraces > 0) repaired += '}'.repeat(openBraces);
+    repaired = repaired.replace(/,\s*([}\]])/g, '$1');
+    try {
+      return JSON.parse(repaired);
+    } catch {
+      throw err;
+    }
+  }
+}
+
 let cachedFlashModels = null;
 const retiredModels = new Set(['gemini-2.5-flash', 'gemini-2.5-flash-lite']);
 const slotCooldownUntil = new Map(); // key: `${providerTag}::${model}` -> timestamp ms
@@ -112,7 +145,7 @@ function describeModuleRule(mod, rank, elapsedSec, durationSeconds, isRoguelikeM
       const equipRule = opts.includeQuickEquip
         ? '"Mặc nhanh": 1 lần (state="upgrade", repeat_clicks=1).'
         : 'Không bấm "Mặc nhanh" nếu thiếu vòng vàng; không repeat>1 cho tab.';
-      return `#${rank} NÂNG CẤP: Ngoài màn chính mở icon chấm đỏ/(!) -> state="upgrade". Tab tiêu đề (!) đang chọn sáng CHỈ là báo hiệu, CẤM bấm lặp! Nhìn dưới bảng tìm nút hành động thật hoặc đan mũi tên xanh (↑)>0. ${burstRule} ${equipRule} Hết NL/nút xám -> bấm X/Trở về (state="upgrade"). Hết sạch chấm đỏ ngoài màn chính -> state="red_dot_done".`;
+      return `#${rank} NÂNG CẤP: Ngoài màn chính mở icon có VÒNG TRÒN NỀN ĐỎ dấu (!) TRẮNG ở góc hoặc MŨI TÊN XANH (↑) ở cụm giữa/phải (KHÔNG nhầm ký hiệu trang trí tĩnh như <!> xanh lá trong icon; tránh shop nạp cột trái) -> state="upgrade", LUÔN repeat_clicks=1 khi mở icon sảnh. Tab tiêu đề (!) đang chọn sáng CHỈ là báo hiệu, CẤM bấm lặp! Vào màn nâng cấp thấy trống/xám -> thử tab khác ở đáy hoặc chờ 1s trước khi thoát. Nhìn dưới bảng tìm nút hành động thật hoặc đan mũi tên xanh (↑)>0. ${burstRule} ${equipRule} Hết NL/nút xám/dính shop nạp -> bấm X/Trở về (state="upgrade"). Hết sạch vòng tròn ! đỏ ngoài màn chính -> state="red_dot_done".`;
     }
 
     case 'dungeon_boss':
@@ -148,7 +181,7 @@ function compactLearnedNotes(rawNotes, maxChars = 700) {
     const arrowIdx = line.indexOf('=>');
     const core = (arrowIdx >= 0 ? line.slice(arrowIdx + 2) : line).replace(/^[-•*\s]+/, '').trim();
     const key = core.toLowerCase();
-    if (!core || seenRules.has(key)) continue;
+    if (!core || /^(không rõ|chưa rõ|tạm bỏ qua|bỏ qua bước này|none)$/i.test(core) || seenRules.has(key)) continue;
     seenRules.add(key);
     const shortLine = arrowIdx >= 0 ? `- ${core}` : line;
     if (/QA hướng dẫn thêm/i.test(line)) prioritized.push(shortLine);
@@ -209,7 +242,8 @@ export function buildDynamicPromptParts({
   if (!upgradeEnabled) disabledNotes.push('- CẤM tự mở nâng cấp/chấm đỏ tài nguyên (nếu lỡ vào không có vòng vàng thì bấm X thoát).');
   if (!dungeonEnabled) disabledNotes.push('- CẤM tự mở Phó bản/Boss/Đấu trường.');
   if (!eventEnabled) disabledNotes.push('- CẤM tự mở Phúc lợi/Điểm danh/Sự kiện/Thư.');
-  if (!mainQuestEnabled) disabledNotes.push('- CẤM bấm thanh Chính Tuyến.');
+  if (!mainQuestEnabled) disabledNotes.push('- CẤM bấm thanh Chính Tuyến / nút bắt đầu vượt ải chính.');
+  if (!shopEnabled) disabledNotes.push('- CẤM tự mở Shop/Cửa hàng nạp/Thẻ tháng/Gói tân thủ/Quỹ/Xem QC.');
 
   const allowedStates = [
     'tutorial_ring',
@@ -250,9 +284,9 @@ export function buildDynamicPromptParts({
       : 'Cần kéo thả: action="drag", điền x_norm/y_norm, to_x_norm/to_y_norm, hold_ms (200..700).'
     : '';
 
-  const trimmedAiNotes = String(aiNotes || '').trim().slice(0, 650);
+  const trimmedAiNotes = String(aiNotes || '').trim().slice(0, 1600);
   const customNoteBlock = trimmedAiNotes ? `\nNOTE GAME "${gameName || 'này'}":\n${trimmedAiNotes}` : '';
-  const compactedLearned = compactLearnedNotes(learnedNotes, 450);
+  const compactedLearned = compactLearnedNotes(learnedNotes, 500);
   const learnedBlock = compactedLearned ? `\nKINH NGHIỆM ĐÃ HỌC:\n${compactedLearned}` : '';
 
   const isMuMu = platform === 'mumu';
@@ -277,9 +311,9 @@ ${entryLine}
 - Thoại có đếm ngược ("Xs sau bỏ qua"/Skip): state="dialogue", bấm Bỏ qua (repeat_clicks=2..3).
 - Hộp thoại/vòng vàng/bàn tay/mũi tên KHÔNG đếm ngược -> LUÔN THẮNG CHẤM ĐỎ: state="tutorial_ring", click ĐÚNG TÂM nút mục tiêu (KHÔNG bấm khung thoại)${tutorialRingExtra}.
 - Bẫy nạp: "Nhận miễn phí" ok; "Mua/VNĐ/QR" -> "Từ chối"/"Để sau"/X; phân vân -> "uncertain_note".
-${disabledNotes.length > 0 ? `MỤC ĐANG TẮT:\n${disabledNotes.join('\n')}\n` : ''}ƯU TIÊN BẬT (cao->thấp):
+${disabledNotes.length > 0 ? `MỤC ĐANG TẮT (CẤM THỰC HIỆN):\n${disabledNotes.join('\n')}\n` : ''}ƯU TIÊN BẬT (cao->thấp — làm hết #1 mới xuống #2 -> #3, chỉ xuống dưới khi mục trên hết việc/bị chặn):
 ${moduleRules}
-- Tăng tốc: "upgrade_red_dot" còn NL -> repeat_clicks=5..8. "extra_clicks" tối đa 2 điểm chỉ khi nút sau đã hiện rõ, thường null.
+- Tăng tốc: CHỈ dùng repeat_clicks=5..8 cho nút nâng cấp BÊN TRONG bảng ("upgrade_red_dot"), ngoài sảnh bấm mở icon LUÔN repeat_clicks=1. "extra_clicks" tối đa 2 điểm chỉ khi nút sau đã hiện rõ, thường null.
 Trả JSON (0..1000, trái->phải, trên->dưới):
 {"state":"${allowedStates}","detected_level":number|null,"action":"${actionList}","x_norm":number,"y_norm":number${dragSchema},"repeat_clicks":number,"extra_clicks":[{"x_norm":number,"y_norm":number,"delay_ms":number}]|null,"uncertain_note":string|null,"reason":"<=10 từ tiếng Việt"}`;
 
@@ -440,7 +474,7 @@ async function tryGeminiSlots({ geminiKeys, modelRef, systemPrompt = '', prompt,
         const rawText = data?.candidates?.[0]?.content?.parts?.[0]?.text || '{}';
         const usage = data?.usageMetadata || {};
         return {
-          decision: JSON.parse(rawText),
+          decision: safeParseJson(rawText),
           modelUsed: geminiKeys.length > 1 ? `${modelName} (${keyTag(key)})` : modelName,
           provider: 'gemini',
           usage: {
@@ -535,7 +569,7 @@ async function tryOpenAiSlots({ openaiKeys, openaiModel, modelRef, systemPrompt 
         const usage = data?.usage || {};
         modelRef.lastProvider = 'openai';
         return {
-          decision: JSON.parse(rawText),
+          decision: safeParseJson(rawText),
           modelUsed: `openai/${modelName}`,
           provider: 'openai',
           usage: {
@@ -675,7 +709,7 @@ export async function askGeminiNextAction({
     lastActionDesc,
     modeHint,
   });
-  return callGeminiJson({ apiKey, modelRef, systemPrompt, prompt: userPrompt, base64Jpg, maxOutputTokens: 260 });
+  return callGeminiJson({ apiKey, modelRef, systemPrompt, prompt: userPrompt, base64Jpg, maxOutputTokens: 340 });
 }
 
 export async function askGeminiGiftcodeAction({

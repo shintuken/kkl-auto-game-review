@@ -100,12 +100,21 @@ export function appendLearnedNotes(gameId, newItems = [], maxLines = 14) {
     .map((l) => l.trim())
     .filter(Boolean);
 
-  const seen = new Set(existingLines.map((l) => l.replace(/^[-•*]\s*/, '').toLowerCase()));
+  const extractRuleCore = (txt) => {
+    const arrowIdx = txt.indexOf('=>');
+    return (arrowIdx >= 0 ? txt.slice(arrowIdx + 2) : txt).replace(/^[-•*\s]+/, '').trim();
+  };
+  const isNoiseRule = (core) =>
+    !core || /^(không rõ|chưa rõ|tạm bỏ qua|bỏ qua bước này|không có|none)$/i.test(core);
+
+  const seen = new Set(existingLines.map((l) => extractRuleCore(l).toLowerCase()));
   for (const raw of newItems) {
     const clean = String(raw || '').replace(/[\r\n]+/g, ' ').trim();
     if (!clean) continue;
+    const core = extractRuleCore(clean);
+    if (isNoiseRule(core)) continue;
     const bullet = /^[-•*]/.test(clean) ? clean : `- ${clean}`;
-    const normKey = bullet.replace(/^[-•*]\s*/, '').toLowerCase();
+    const normKey = core.toLowerCase();
     if (!seen.has(normKey)) {
       seen.add(normKey);
       existingLines.push(bullet);

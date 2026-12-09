@@ -9,6 +9,42 @@ let renderedFeedbackKey = null;
 const DURATION_STORAGE_KEY = 'kkl_duration_min';
 const MAX_RPM_STORAGE_KEY = 'kkl_max_rpm';
 const MAX_RPM_ENV_SYNC_KEY = 'kkl_env_max_rpm';
+const MODULES_STORAGE_KEY = 'kkl_modules_v1';
+
+function saveModulesToStorage() {
+  try {
+    localStorage.setItem(MODULES_STORAGE_KEY, JSON.stringify(modules));
+  } catch {}
+}
+
+function restoreModulesFromStorage(defaultMods) {
+  const base = Array.isArray(defaultMods) ? defaultMods : [];
+  try {
+    const raw = localStorage.getItem(MODULES_STORAGE_KEY);
+    if (!raw) return base;
+    const saved = JSON.parse(raw);
+    if (!Array.isArray(saved) || saved.length === 0) return base;
+    const byId = new Map(base.map((m) => [m.id, m]));
+    const restored = [];
+    const seen = new Set();
+    for (const item of saved) {
+      const def = byId.get(item?.id);
+      if (!def || seen.has(def.id)) continue;
+      seen.add(def.id);
+      restored.push({
+        ...def,
+        enabled: item.enabled !== undefined ? Boolean(item.enabled) : def.enabled,
+        options: { ...(def.options || {}), ...(item.options || {}) },
+      });
+    }
+    for (const def of base) {
+      if (!seen.has(def.id)) restored.push(def);
+    }
+    return restored.length > 0 ? restored : base;
+  } catch {
+    return base;
+  }
+}
 let envApiSummary = { geminiKeysCount: 1, openaiKeysCount: 0, openaiModel: 'gpt-4.1-mini' };
 
 const el = (id) => document.getElementById(id);
@@ -193,7 +229,7 @@ async function fetchInitialConfig() {
     el('visionStrategy').value = cfg.visionStrategy;
   }
   updateRpdHint();
-  modules = cfg.defaultModules || [];
+  modules = restoreModulesFromStorage(cfg.defaultModules || []);
   renderModules();
 }
 
@@ -243,6 +279,7 @@ function renderModules() {
       const [moved] = modules.splice(dragSrcIndex, 1);
       modules.splice(idx, 0, moved);
       dragSrcIndex = null;
+      saveModulesToStorage();
       renderModules();
     });
 
@@ -278,18 +315,21 @@ function renderModules() {
 
     card.querySelector('.mod-toggle').addEventListener('change', (e) => {
       mod.enabled = e.target.checked;
+      saveModulesToStorage();
       renderModules();
     });
 
     card.querySelector('.btn-up').addEventListener('click', () => {
       if (idx === 0) return;
       [modules[idx - 1], modules[idx]] = [modules[idx], modules[idx - 1]];
+      saveModulesToStorage();
       renderModules();
     });
 
     card.querySelector('.btn-down').addEventListener('click', () => {
       if (idx === modules.length - 1) return;
       [modules[idx + 1], modules[idx]] = [modules[idx], modules[idx + 1]];
+      saveModulesToStorage();
       renderModules();
     });
 
@@ -297,6 +337,7 @@ function renderModules() {
       input.addEventListener('change', (e) => {
         mod.options = mod.options || {};
         mod.options[e.target.dataset.opt] = e.target.checked;
+        saveModulesToStorage();
       });
     });
 
@@ -726,6 +767,7 @@ el('btnStart').addEventListener('click', async () => {
   const maxRpm = getMaxRpm();
   localStorage.setItem(DURATION_STORAGE_KEY, String(durationMinutes));
   localStorage.setItem(MAX_RPM_STORAGE_KEY, String(maxRpm));
+  saveModulesToStorage();
   const payload = {
     gameId: matched?.id || '',
     gameName: matched ? matched.name : 'Game H5',

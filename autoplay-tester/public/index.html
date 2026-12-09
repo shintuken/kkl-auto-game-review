@@ -30,6 +30,11 @@
   <main class="layout">
     <!-- Cột trái: Cấu hình & Thứ tự ưu tiên -->
     <section class="panel left-panel">
+      <div id="loginBanner" class="login-banner hidden">
+        <span>Trình duyệt game đã mở. Hãy đăng nhập (nếu cần) tới màn hình <strong>Bắt đầu game</strong> rồi bấm nút dưới:</span>
+        <button id="btnConfirmReady" type="button" class="btn btn-cyan">▶ BẮT ĐẦU AUTO-PLAY</button>
+      </div>
+
       <div class="presets">
         <button type="button" class="preset-btn active" data-preset="autoplay">▶ Auto-Play</button>
         <button type="button" class="preset-btn" data-preset="giftcode">🎁 Nhập Code</button>
@@ -158,11 +163,6 @@
           </div>
           <textarea id="giftcodeList" rows="7" placeholder="SVIP666&#10;VIP888&#10;TANTHU2026"></textarea>
         </div>
-      </div>
-
-      <div id="loginBanner" class="login-banner hidden">
-        <span>Trình duyệt game đã mở. Hãy đăng nhập (nếu cần) tới màn hình <strong>Bắt đầu game</strong> rồi bấm nút dưới:</span>
-        <button id="btnConfirmReady" type="button" class="btn btn-cyan">▶ BẮT ĐẦU AUTO-PLAY</button>
       </div>
     </section>
 

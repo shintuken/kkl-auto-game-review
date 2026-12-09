@@ -381,8 +381,23 @@ export class KklAutoRunner extends EventEmitter {
     let prevGray = null;
     let lastActionWasWait = false;
     let consecutiveSkips = 0;
-    const upgradeEnabled = (modules || []).some((m) => m.id === 'upgrade_power' && m.enabled);
-    const altModules = (modules || []).filter((m) => m.enabled && m.id !== 'main_quest');
+    const activeModules = Array.isArray(modules) ? modules : [];
+    const enabledModules = activeModules.filter((m) => m && m.enabled);
+    const disabledModules = activeModules.filter((m) => m && !m.enabled);
+    const isModEnabled = (id) => enabledModules.some((m) => m.id === id);
+    const mainQuestEnabled = isModEnabled('main_quest');
+    const upgradeEnabled = isModEnabled('upgrade_power');
+    const dungeonEnabled = isModEnabled('dungeon_boss');
+    const eventEnabled = isModEnabled('claim_events');
+    const shopEnabled = isModEnabled('scout_shop');
+    const altModules = enabledModules.filter((m) => m.id !== 'main_quest');
+    const prioritySummary = [
+      enabledModules.length > 0
+        ? enabledModules.map((m, i) => `#${i + 1} ${m.title || m.id}`).join(' > ')
+        : 'Không bật mục nào (chỉ Tutorial/Note)',
+      ...(disabledModules.length > 0 ? [`Tắt: ${disabledModules.map((m) => m.title || m.id).join(', ')}`] : []),
+    ].join(' | ');
+    let disabledModuleGuardHint = '';
     const isRoguelikeMode =
       Boolean(allowDrag) ||
       /roguelike|joystick|né\s*(chiêu|skill|đạn)|lên\s*xuống\s*qua\s*lại|di\s*chuyển|wasd|mũi\s*tên/i.test(
@@ -664,6 +679,19 @@ export class KklAutoRunner extends EventEmitter {
         this.status = 'running';
         startMs = Date.now();
         const runEndMs = startMs + durationSeconds * 1000;
+        const initChecklistEntry = {
+          step: 0,
+          elapsedSec: 0,
+          state: 'config_check',
+          detected_level: null,
+          action: 'init',
+          x: null,
+          y: null,
+          tokens: 0,
+          reason: `Checklist phiên mới: ${prioritySummary}`,
+        };
+        fullLogs.push(initChecklistEntry);
+        this.pushLog(initChecklistEntry);
 
         const getGrayForWakeup = async () => {
           if (isMuMu) {
@@ -803,6 +831,18 @@ export class KklAutoRunner extends EventEmitter {
           }
           if (!loopWarning && recentClicks.length >= 3) {
             const tail3 = recentClicks.slice(-3);
+            const sameAreaNoChange3 =
+              tail3.every((c) => c.noChange && c.state !== 'quest_bar' && c.state !== 'combat') &&
+              Math.max(...tail3.map((c) => c.x)) - Math.min(...tail3.map((c) => c.x)) <= 140 &&
+              Math.max(...tail3.map((c) => c.y)) - Math.min(...tail3.map((c) => c.y)) <= 50;
+            if (sameAreaNoChange3) {
+              loopWarning = true;
+              for (const c of tail3) cooldownSpots.push({ x: c.x, y: c.y, untilMs: Date.now() + 60000 });
+              modeHint = `CẢNH BÁO KẸT POPUP: 3 lần bấm liên tiếp quanh vùng y=${tail3[0].y} đều KHÔNG làm đổi màn hình! CẤM bấm vùng đó nữa -> hãy bấm nút [X] đóng hoặc nút Quay lại góc dưới trái!`;
+            }
+          }
+          if (!loopWarning && recentClicks.length >= 3) {
+            const tail3 = recentClicks.slice(-3);
             const sameSpot3 = tail3.every((c) => isSameSpot(c, tail3[0]) && c.state !== 'quest_bar');
             if (sameSpot3) {
               loopWarning = true;
@@ -823,6 +863,17 @@ export class KklAutoRunner extends EventEmitter {
           if (cooldownSpots.length > 0) {
             const listStr = cooldownSpots.map((s) => `(${s.x},${s.y})`).join(', ');
             modeHint = `${modeHint ? modeHint + ' ' : ''}TRÁNH BẤM LẠI tọa độ vừa không phản ứng/vừa thoát trong 60s: ${listStr} -> bấm Trở về hoặc chọn CHẤM ĐỎ KHÁC!`;
+          }
+          if (disabledModuleGuardHint) {
+            modeHint = `${modeHint ? modeHint + ' ' : ''}${disabledModuleGuardHint}`;
+            disabledModuleGuardHint = '';
+          } else if (
+            !loopWarning &&
+            enabledModules.length > 0 &&
+            enabledModules[0].id !== 'main_quest' &&
+            lastDecisionState !== 'combat'
+          ) {
+            modeHint = `${modeHint ? modeHint + ' ' : ''}ƯU TIÊN #1 HIỆN TẠI LÀ "${enabledModules[0].title}": ưu tiên hoàn thành hết "${enabledModules[0].title}" trước khi sang mục dưới.`;
           }
           if (isRoguelikeMode && !loopWarning) {
             if (lastDecisionState === 'combat' && lastActionWasWait) {
@@ -909,19 +960,31 @@ export class KklAutoRunner extends EventEmitter {
             break;
           }
 
+          const stateIsDisabled =
+            (!mainQuestEnabled && (decision.state === 'quest_bar' || decision.state === 'quest_blocked')) ||
+            (!upgradeEnabled && (decision.state === 'upgrade' || decision.state === 'upgrade_red_dot')) ||
+            (!dungeonEnabled && decision.state === 'side_quest') ||
+            (!eventEnabled && decision.state === 'event_claim') ||
+            (!shopEnabled && decision.state === 'scout_shop');
+          if (stateIsDisabled) {
+            const topTitle = enabledModules[0]?.title || 'Tutorial';
+            disabledModuleGuardHint = `MỤC "${decision.state}" ĐANG TẮT TRONG CHECKLIST! CẤM thao tác mục này -> chuyển sang "${topTitle}" hoặc đóng X/Trở về.`;
+          }
+
           const reasonText = (decision.reason || '').toLowerCase();
           const isQuestBlockedMsg =
-            decision.state === 'quest_blocked' ||
-            /vượt ải|đạt ải|đạt level|đạt cấp|chưa mở|mở ở cấp|cấp .* mở/i.test(reasonText);
+            mainQuestEnabled &&
+            (decision.state === 'quest_blocked' ||
+              /vượt ải|đạt ải|đạt level|đạt cấp|chưa mở|mở ở cấp|cấp .* mở/i.test(reasonText));
 
-          if (decision.state === 'quest_bar') {
+          if (mainQuestEnabled && decision.state === 'quest_bar') {
             questStallClicks += 1;
           } else if (decision.state !== 'combat') {
             questStallClicks = 0;
           }
 
-          if (isQuestBlockedMsg || questStallClicks >= 5) {
-            if (upgradeEnabled) {
+          if (mainQuestEnabled && (isQuestBlockedMsg || questStallClicks >= 5)) {
+            if (altModules.length > 0 && altModules[0].id === 'upgrade_power') {
               redDotSweepUntilMs = Date.now() + 55000;
             } else if (altModules.length > 0) {
               altModuleUntilMs = Date.now() + 45000;
@@ -1024,20 +1087,37 @@ export class KklAutoRunner extends EventEmitter {
             recentClicks.push(clickRec);
             if (recentClicks.length > 8) recentClicks.shift();
 
-            const isQuickEquipOrTab = /mặc nhanh|sang tab|chuyển sang tab|icon/i.test(decision.reason || '');
+            const isQuickEquipOrTab =
+              /mặc nhanh|sang tab|chuyển sang tab|icon|mở|vào menu|cửa hàng|thương thành|phúc lợi|nhiệm vụ|quán rượu|gacha|kho|chợ/i.test(
+                decision.reason || ''
+              ) && !/tăng cấp|cường hóa|bồi dưỡng|thăng bậc|nâng cấp nhanh/i.test(decision.reason || '');
+            const inSubUpgradeMenu = ['upgrade', 'upgrade_red_dot'].includes(lastDecisionState);
             let requestedRepeats = 1;
-            if (upgradeEnabled && decision.state === 'upgrade_red_dot' && !loopWarning && !isQuickEquipOrTab) {
+            if (upgradeEnabled && decision.state === 'upgrade_red_dot' && !loopWarning && !isQuickEquipOrTab && inSubUpgradeMenu) {
               requestedRepeats = Math.max(1, Math.min(8, Number(decision.repeat_clicks || 5)));
             } else if (decision.state === 'dialogue' && !loopWarning) {
               requestedRepeats = Math.max(1, Math.min(3, Number(decision.repeat_clicks || 1)));
             }
             burstUsed = requestedRepeats;
 
-            if (decision.state === 'upgrade' && pixelY > Math.round(viewport.height * 0.80)) {
+            const reasonTextFull = `${decision.reason || ''} ${decision.uncertain_note || ''}`;
+            const isExitOrDismissReason =
+              /trở về|thoát|đóng|quay lại|hủy|shop nạp|cửa hàng nạp|màn hình nạp|bảng nạp/i.test(reasonTextFull);
+            const isOpenMenuIntent = ['upgrade', 'upgrade_red_dot', 'event_claim', 'side_quest'].includes(decision.state);
+            if (isOpenMenuIntent && !isExitOrDismissReason && !lastOpenedFeatureSpot) {
               lastOpenedFeatureSpot = { x: pixelX, y: pixelY };
             }
-            if (/trở về|thoát|đóng giao diện/i.test(decision.reason || '') && lastOpenedFeatureSpot) {
-              cooldownSpots.push({ x: lastOpenedFeatureSpot.x, y: lastOpenedFeatureSpot.y, untilMs: Date.now() + 60000 });
+            if (isExitOrDismissReason && lastOpenedFeatureSpot) {
+              const isPaywallShop =
+                /shop nạp|cửa hàng nạp|màn hình nạp|bảng nạp|nạp tiền|thương thành/i.test(reasonTextFull);
+              cooldownSpots.push({
+                x: lastOpenedFeatureSpot.x,
+                y: lastOpenedFeatureSpot.y,
+                untilMs: Date.now() + (isPaywallShop ? 300000 : 75000),
+              });
+              lastOpenedFeatureSpot = null;
+            }
+            if (['combat', 'quest_bar'].includes(decision.state)) {
               lastOpenedFeatureSpot = null;
             }
 
@@ -1078,7 +1158,10 @@ export class KklAutoRunner extends EventEmitter {
             }
 
             let checkedClickMae = false;
-            if (grayBuf && (requestedRepeats > 1 || ['upgrade', 'upgrade_red_dot'].includes(decision.state))) {
+            if (
+              grayBuf &&
+              (requestedRepeats > 1 || ['upgrade', 'upgrade_red_dot', 'lobby', 'popup', 'event_claim'].includes(decision.state))
+            ) {
               checkedClickMae = true;
               await sleep(350);
               const afterClickGray = await getGrayForWakeup();
@@ -1255,6 +1338,7 @@ export class KklAutoRunner extends EventEmitter {
         `# KKL Auto - Kết Quả Test Gameplay`,
         `- **Game**: ${gameName || 'Game'} (${isMuMu ? `MuMu ADB: ${targetDevice || adbDevice || 'auto'}` : gameUrl})`,
         `- **Khung hình & Ngôn ngữ**: ${orientation === 'landscape' ? 'Ngang 16:9' : 'Dọc 9:16'} (${viewport.width}x${viewport.height}) · ${language}`,
+        `- **Thứ tự ưu tiên**: ${prioritySummary}`,
         `- **Model Vision**: ${modelRef.current}`,
         `- **Thời gian chạy**: ${totalElapsed}s / Mục tiêu ${durationSeconds}s (${(durationSeconds / 60).toFixed(1)}p) · Max RPM: ${maxRpm > 0 ? maxRpm : 'Không giới hạn'}`,
         `- **Level cao nhất ghi nhận**: ${maxLevelSeen || 'Chưa đọc được'}`,

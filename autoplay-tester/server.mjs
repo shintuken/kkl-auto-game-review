@@ -310,20 +310,21 @@ const server = http.createServer(async (req, res) => {
       const interventionAnswers = Array.isArray(body.interventionAnswers) ? body.interventionAnswers : [];
       const generalNote = String(body.generalNote || '').trim();
 
+      const isSkipNoise = (txt) => /^(không rõ|chưa rõ|tạm bỏ qua|bỏ qua bước này|none)$/i.test(String(txt || '').trim());
       const learnedBullets = [];
       for (const a of answers) {
         const ans = String(a?.answer || '').trim();
         const q = String(a?.question || '').trim();
-        if (!ans) continue;
+        if (!ans || isSkipNoise(ans)) continue;
         learnedBullets.push(q ? `[QA giải đáp "${q.slice(0, 80)}"] => ${ans}` : `[QA giải đáp] ${ans}`);
       }
       for (const h of interventionAnswers) {
         const ans = String(h?.answer || '').trim();
         const ctx = String(h?.summary || '').trim();
-        if (!ans) continue;
+        if (!ans || isSkipNoise(ans)) continue;
         learnedBullets.push(ctx ? `[QA giải thích thao tác tay (${ctx.slice(0, 90)})] => ${ans}` : `[QA giải thích thao tác tay] ${ans}`);
       }
-      if (generalNote) {
+      if (generalNote && !isSkipNoise(generalNote)) {
         learnedBullets.push(`[QA hướng dẫn thêm] ${generalNote}`);
       }
       if (learnedBullets.length === 0) {
