@@ -5,6 +5,24 @@ import { execFile } from 'node:child_process';
 import { DEFAULT_MODULES, ROOT_DIR, appendLearnedNotes, getEnvConfig, loadGames, normalizeGame, saveGames } from './lib/config.mjs';
 import { connectMuMuAndListDevices, findAdbExecutable, findScrcpyExecutable, listInstalledPackages } from './lib/adb.mjs';
 import { KklAutoRunner } from './lib/engine.mjs';
+import { researchGameOnline } from './lib/vision.mjs';
+
+async function fetchPageTitleSafe(urlStr) {
+  const raw = String(urlStr || '').trim();
+  if (!/^https?:\/\//i.test(raw)) return '';
+  try {
+    const resp = await fetch(raw, {
+      signal: AbortSignal.timeout(4000),
+      headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/130.0.0.0 Safari/537.36' },
+    });
+    if (!resp.ok) return '';
+    const html = (await resp.text()).slice(0, 32000);
+    const m = html.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
+    return m ? m[1].replace(/\s+/g, ' ').trim().slice(0, 120) : '';
+  } catch {
+    return '';
+  }
+}
 
 const PUBLIC_DIR = path.join(ROOT_DIR, 'public');
 const PORT = Number(process.env.KKL_PORT || 3456);
@@ -118,6 +136,7 @@ const server = http.createServer(async (req, res) => {
       const updatedGame = normalizeGame({
         id,
         name,
+        nativeName: body.nativeName !== undefined ? body.nativeName : existing?.nativeName || '',
         platform,
         url: platform === 'web' ? url : '',
         adbDevice: body.adbDevice,
@@ -127,6 +146,7 @@ const server = http.createServer(async (req, res) => {
         allowDrag: body.allowDrag,
         aiNotes: body.aiNotes,
         learnedNotes: body.learnedNotes !== undefined ? body.learnedNotes : existing?.learnedNotes || '',
+        researchNotes: body.researchNotes !== undefined ? body.researchNotes : existing?.researchNotes || '',
         giftcodeGuide: body.giftcodeGuide,
       });
 
@@ -149,6 +169,56 @@ const server = http.createServer(async (req, res) => {
     const games = loadGames().filter((g) => g.id !== id);
     saveGames(games);
     return sendJson(res, 200, { games });
+  }
+
+  if (req.method === 'POST' && pathname === '/api/games/research') {
+    try {
+      const body = await readJsonBody(req);
+      const envCfg = getEnvConfig();
+      if (envCfg.geminiApiKeys.length === 0) {
+        return sendJson(res, 400, { error: 'Chưa có GEMINI_API_KEY trong .env để chạy Google Search Grounding.' });
+      }
+      const gameId = String(body.gameId || '').trim();
+      const gameName = String(body.gameName || '').trim();
+      const nativeName = String(body.nativeName || '').trim();
+      const gameUrl = String(body.gameUrl || '').trim();
+      const platform = body.platform === 'mumu' ? 'mumu' : 'web';
+      const language = ['vi', 'zh', 'en'].includes(body.language) ? body.language : 'vi';
+      const aiNotes = String(body.aiNotes || '').trim();
+      if (!gameName && !nativeName && !gameUrl) {
+        return sendJson(res, 400, { error: 'Vui lòng nhập Tên game hoặc Tên gốc/từ khóa để Research.' });
+      }
+
+      const detectedPageTitle = platform === 'web' && gameUrl ? await fetchPageTitleSafe(gameUrl) : '';
+      const result = await researchGameOnline({
+        geminiApiKeys: envCfg.geminiApiKeys,
+        model: envCfg.model,
+        gameName: gameName || nativeName,
+        nativeName,
+        gameUrl,
+        platform,
+        language,
+        detectedPageTitle,
+        aiNotes,
+      });
+
+      let updatedGames = null;
+      if (result.found && gameId) {
+        const games = loadGames();
+        const idx = games.findIndex((g) => g.id === gameId);
+        if (idx >= 0) {
+          games[idx] = normalizeGame({
+            ...games[idx],
+            nativeName: nativeName || games[idx].nativeName,
+            researchNotes: result.researchNotes,
+          });
+          updatedGames = saveGames(games);
+        }
+      }
+      return sendJson(res, 200, { ...result, detectedPageTitle, games: updatedGames });
+    } catch (err) {
+      return sendJson(res, 400, { error: err.message });
+    }
   }
 
   if (req.method === 'GET' && pathname === '/api/events') {
@@ -193,11 +263,20 @@ const server = http.createServer(async (req, res) => {
         allowDrag: Boolean(body.allowDrag),
         aiNotes: String(body.aiNotes || '').trim(),
         learnedNotes: matchedGame?.learnedNotes ?? String(body.learnedNotes || '').trim(),
+        researchNotes: matchedGame?.researchNotes ?? String(body.researchNotes || '').trim(),
+        sessionGoal: ['level', 'power', 'both'].includes(body.sessionGoal) ? body.sessionGoal : 'both',
         durationSeconds:
           Number.isFinite(parsedDuration) && parsedDuration >= 30
             ? Math.round(parsedDuration)
             : envCfg.durationMinutes * 60,
-        targetLevel: envCfg.targetLevel,
+        targetLevel:
+          body.targetLevel !== undefined && Number(body.targetLevel) > 0
+            ? Math.round(Number(body.targetLevel))
+            : envCfg.targetLevel,
+        targetPower:
+          body.targetPower !== undefined && Number(body.targetPower) > 0
+            ? Math.round(Number(body.targetPower))
+            : 0,
         stepIntervalMs: envCfg.stepIntervalMs,
         maxRpm:
           body.maxRpm !== undefined && body.maxRpm !== null && Number.isFinite(parsedMaxRpm) && parsedMaxRpm >= 0

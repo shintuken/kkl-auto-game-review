@@ -10,20 +10,53 @@ export function safeParseJson(rawText) {
 
   const start = text.indexOf('{');
   const end = text.lastIndexOf('}');
-  let candidate = start >= 0 && end > start ? text.slice(start, end + 1) : start >= 0 ? `${text.slice(start)}}` : text;
+  let candidate = start >= 0 && end > start ? text.slice(start, end + 1) : start >= 0 ? text.slice(start) : text;
   candidate = candidate
     .replace(/,\s*([}\]])/g, '$1')
     .replace(/([{,]\s*)([a-zA-Z_][a-zA-Z0-9_]*)\s*:/g, '$1"$2":');
   try {
     return JSON.parse(candidate);
   } catch (err) {
-    // Neu chuoi JSON bi cat ngang vi het maxOutputTokens, thu dong ngoac con thieu
-    const quoteCount = (candidate.match(/(?<!\\)"/g) || []).length;
-    let repaired = candidate;
-    if (quoteCount % 2 === 1) repaired += '"';
+    // Neu JSON bi cat ngang vi het maxOutputTokens, dong string va cac container theo dung thu tu.
+    const scan = (value) => {
+      const stack = [];
+      let inString = false;
+      let escaped = false;
+      for (const ch of value) {
+        if (inString) {
+          if (escaped) escaped = false;
+          else if (ch === '\\') escaped = true;
+          else if (ch === '"') inString = false;
+          continue;
+        }
+        if (ch === '"') inString = true;
+        else if (ch === '{' || ch === '[') stack.push(ch);
+        else if (ch === '}' && stack.at(-1) === '{') stack.pop();
+        else if (ch === ']' && stack.at(-1) === '[') stack.pop();
+      }
+      return { stack, inString };
+    };
+
+    let repaired = candidate.trimEnd();
+    let state = scan(repaired);
+    if (state.inString) repaired += '"';
     repaired = repaired.replace(/,\s*$/, '');
-    const openBraces = (repaired.match(/{/g) || []).length - (repaired.match(/}/g) || []).length;
-    if (openBraces > 0) repaired += '}'.repeat(openBraces);
+
+    // Bo object key dang do truoc khi dong ngoac.
+    state = scan(repaired);
+    if (state.stack.at(-1) === '{') {
+      repaired = repaired
+        .replace(/,\s*"(?:[^"\\]|\\.)*"\s*:\s*$/, '')
+        .replace(/,\s*"(?:[^"\\]|\\.)*"\s*$/, '')
+        .replace(/({\s*)"(?:[^"\\]|\\.)*"\s*:\s*$/, '$1')
+        .replace(/({\s*)"(?:[^"\\]|\\.)*"\s*$/, '$1');
+    }
+
+    state = scan(repaired);
+    repaired += state.stack
+      .reverse()
+      .map((opening) => (opening === '[' ? ']' : '}'))
+      .join('');
     repaired = repaired.replace(/,\s*([}\]])/g, '$1');
     try {
       return JSON.parse(repaired);
@@ -207,6 +240,8 @@ export function buildDynamicPromptParts({
   allowDrag = false,
   aiNotes = '',
   learnedNotes = '',
+  researchNotes = '',
+  sessionGoal = 'both',
   modules,
   elapsedSec,
   durationSeconds,
@@ -286,8 +321,17 @@ export function buildDynamicPromptParts({
 
   const trimmedAiNotes = String(aiNotes || '').trim().slice(0, 1600);
   const customNoteBlock = trimmedAiNotes ? `\nNOTE GAME "${gameName || 'này'}":\n${trimmedAiNotes}` : '';
+  const trimmedResearch = String(researchNotes || '').trim().slice(0, 800);
+  const researchBlock = trimmedResearch ? `\nKIẾN THỨC RESEARCH CÁCH CHƠI:\n${trimmedResearch}` : '';
   const compactedLearned = compactLearnedNotes(learnedNotes, 500);
   const learnedBlock = compactedLearned ? `\nKINH NGHIỆM ĐÃ HỌC:\n${compactedLearned}` : '';
+
+  const goalLine =
+    sessionGoal === 'level'
+      ? 'MỤC TIÊU PHIÊN = TĂNG LEVEL: Ưu tiên đẩy Chính Tuyến, vào ải mới, nhận AFK/EXP, đánh Phó bản EXP; chỉ nâng lực chiến khi kẹt ải.'
+      : sessionGoal === 'power'
+      ? 'MỤC TIÊU PHIÊN = TĂNG LỰC CHIẾN: Ưu tiên ở Sảnh mở Gacha/Chiêu mộ, nâng Tướng/Trang bị/Kỹ năng/Tọa kỵ, mở rương Kho, nhận Event đổi tài nguyên; chỉ đi ải khi hết thứ nâng.'
+      : 'MỤC TIÊU PHIÊN = CẢ LEVEL & LỰC CHIẾN: Vừa đẩy Chính tuyến/vượt ải lên cấp, vừa quét sạch nâng cấp/Gacha mỗi khi qua ải hoặc bị chặn.';
 
   const isMuMu = platform === 'mumu';
   const regionHint = isMuMu
@@ -303,7 +347,8 @@ export function buildDynamicPromptParts({
     : '';
 
   const systemPrompt = `AI QA chơi "${gameName || 'Game'}" (${isMuMu ? 'MuMu' : 'Web'}, ${orientation === 'landscape' ? '16:9' : '9:16'}, ${viewport.width}x${viewport.height}). ${regionHint} ${langHint}
-${dragHint ? `${dragHint}\n` : ''}${customNoteBlock}${learnedBlock}
+${goalLine}
+${dragHint ? `${dragHint}\n` : ''}${customNoteBlock}${researchBlock}${learnedBlock}
 LỚP NỀN (CAO NHẤT):
 - Tải game/%: state="loading", action="wait".
 ${entryLine}
@@ -314,8 +359,9 @@ ${entryLine}
 ${disabledNotes.length > 0 ? `MỤC ĐANG TẮT (CẤM THỰC HIỆN):\n${disabledNotes.join('\n')}\n` : ''}ƯU TIÊN BẬT (cao->thấp — làm hết #1 mới xuống #2 -> #3, chỉ xuống dưới khi mục trên hết việc/bị chặn):
 ${moduleRules}
 - Tăng tốc: CHỈ dùng repeat_clicks=5..8 cho nút nâng cấp BÊN TRONG bảng ("upgrade_red_dot"), ngoài sảnh bấm mở icon LUÔN repeat_clicks=1. "extra_clicks" tối đa 2 điểm chỉ khi nút sau đã hiện rõ, thường null.
+- ĐỌC CHỈ SỐ SẠCH: detected_level (cấp tài khoản) & detected_power (Lực chiến số nguyên: "22.5万/Vạn"->225000, "1.2M"->1200000); đặt is_main_hud_stats=true CHỈ KHI đang thấy thanh Avatar/Chỉ số chính trên Sảnh hoặc bảng Nhân vật (đặt false khi đang đánh ải/loading/chọn thẻ tạm).
 Trả JSON (0..1000, trái->phải, trên->dưới):
-{"state":"${allowedStates}","detected_level":number|null,"action":"${actionList}","x_norm":number,"y_norm":number${dragSchema},"repeat_clicks":number,"extra_clicks":[{"x_norm":number,"y_norm":number,"delay_ms":number}]|null,"uncertain_note":string|null,"reason":"<=10 từ tiếng Việt"}`;
+{"state":"${allowedStates}","detected_level":number|null,"detected_power":number|null,"is_main_hud_stats":boolean,"action":"${actionList}","x_norm":number,"y_norm":number${dragSchema},"repeat_clicks":number,"extra_clicks":[{"x_norm":number,"y_norm":number,"delay_ms":number}]|null,"uncertain_note":string|null,"reason":"<=10 từ tiếng Việt"}`;
 
   const userPrompt = `${elapsedSec.toFixed(0)}s/${durationSeconds}s. Trước: ${lastActionDesc || 'Không'}.${modeHint ? `\nLƯU Ý: ${modeHint}` : ''}`;
   return { systemPrompt, userPrompt };
@@ -687,6 +733,8 @@ export async function askGeminiNextAction({
   allowDrag,
   aiNotes,
   learnedNotes = '',
+  researchNotes = '',
+  sessionGoal = 'both',
   base64Jpg,
   modules,
   elapsedSec,
@@ -703,13 +751,15 @@ export async function askGeminiNextAction({
     allowDrag,
     aiNotes,
     learnedNotes,
+    researchNotes,
+    sessionGoal,
     modules,
     elapsedSec,
     durationSeconds,
     lastActionDesc,
     modeHint,
   });
-  return callGeminiJson({ apiKey, modelRef, systemPrompt, prompt: userPrompt, base64Jpg, maxOutputTokens: 340 });
+  return callGeminiJson({ apiKey, modelRef, systemPrompt, prompt: userPrompt, base64Jpg, maxOutputTokens: 360 });
 }
 
 export async function askGeminiGiftcodeAction({
@@ -775,11 +825,13 @@ export async function analyzeRunForFeedback({
   apiKey,
   modelRef,
   gameName,
+  sessionGoal = 'both',
   aiNotes = '',
   learnedNotes = '',
   stopReason = '',
   totalElapsedSec = 0,
   maxLevelSeen = 0,
+  growthMetrics = {},
   uncertainItems = [],
   humanInterventions = [],
   fullLogs = [],
@@ -790,7 +842,11 @@ export async function analyzeRunForFeedback({
       l.x != null
         ? `(${l.x},${l.y}${l.to_x != null ? `->${l.to_x},${l.to_y}` : ''}${l.move_dir ? ` [${l.move_dir}]` : ''})`
         : '';
-    return `#${l.step} ${l.elapsedSec}s [${l.state}->${l.action}]${coord}: ${String(l.reason || l.error || '').slice(0, 120)}`;
+    const statsTag =
+      l.detected_power != null || l.detected_level != null
+        ? `[Lv:${l.detected_level ?? '?'}|LC:${l.detected_power ?? '?'}]`
+        : '';
+    return `#${l.step} ${l.elapsedSec}s [${l.state}->${l.action}]${coord}${statsTag}: ${String(l.reason || l.error || '').slice(0, 110)}`;
   });
 
   // Giu toi da ~65 dong tieu bieu (dau + loi/phan van + cuoi) de prompt nhe
@@ -799,11 +855,39 @@ export async function analyzeRunForFeedback({
     const head = compactRows.slice(0, 18);
     const midHighlights = compactRows
       .slice(18, -28)
-      .filter((line) => /error|chống lao|kẹt|phân vân|popup|exit|cầu|hộp|tăng|bỏ qua|chờ/i.test(line))
+      .filter((line) => /error|chống lao|kẹt|phân vân|popup|exit|cầu|hộp|tăng|bỏ qua|chờ|LC:/i.test(line))
       .slice(0, 20);
     const tail = compactRows.slice(-28);
     sampleLines = [...head, '...(rut gon)...', ...midHighlights, '...(phan cuoi)...', ...tail];
   }
+
+  const gm = growthMetrics || {};
+  const goalLabel =
+    sessionGoal === 'level' ? 'Tang Level' : sessionGoal === 'power' ? 'Tang Luc Chien' : 'Tang ca Level & Luc Chien';
+  const lvSummary =
+    gm.startLevel != null && gm.endLevel != null
+      ? `${gm.startLevel} -> ${gm.endLevel} (chenh: ${gm.deltaLevel >= 0 ? '+' : ''}${gm.deltaLevel})`
+      : `Max thay: ${maxLevelSeen || 'Chua doc duoc'}`;
+  const powSummary =
+    gm.startPower != null && gm.endPower != null
+      ? `${gm.startPower.toLocaleString()} -> ${gm.endPower.toLocaleString()} (chenh: ${gm.deltaPower >= 0 ? '+' : ''}${gm.deltaPower.toLocaleString()})`
+      : 'Chua doc duoc LC tren HUD';
+  const breakdownStr = gm.actionBreakdown
+    ? Object.entries(gm.actionBreakdown)
+        .filter(([, v]) => v > 0)
+        .map(([k, v]) => `${k}: ${v}`)
+        .join(', ')
+    : 'Khong ro';
+  const jumpsStr =
+    Array.isArray(gm.growthEvents) && gm.growthEvents.length > 0
+      ? gm.growthEvents
+          .slice(0, 10)
+          .map(
+            (e) =>
+              `- Step ${e.step} (${e.elapsedSec}s): ${e.kind === 'power' ? 'Luc chien' : 'Level'} ${e.from} -> ${e.to} (+${e.delta}) | Sau cac buoc: ${e.context || 'n/a'}`
+          )
+          .join('\n')
+      : 'Khong ghi nhan buoc nhay Level/Luc chien ro ret nao trong phien.';
 
   const uncertainText =
     uncertainItems.length > 0
@@ -826,39 +910,55 @@ export async function analyzeRunForFeedback({
           .join('\n')
       : 'Khong co';
 
-  const prompt = `Ban la AI QA Reviewer tu rut kinh nghiem sau 1 phien auto choi game "${gameName || 'Game'}".
-Thong tin phien:
-- Thoi gian chay: ${totalElapsedSec}s | Ly do dung: ${stopReason} | Level cao nhat: ${maxLevelSeen || 'chua doc duoc'} | Tong buoc: ${logs.length}
-- Note goc cua nguoi dung: ${aiNotes || 'Chua co'}
+  const prompt = `Ban la AI QA Reviewer phan tich hieu qua sau 1 phien auto game "${gameName || 'Game'}".
+CHI SO MUC TIEU & TANG TRUONG THUC TE:
+- Muc tieu phien: ${goalLabel} | Thoi gian chay: ${totalElapsedSec}s | Ly do dung: ${stopReason}
+- Level HUD: ${lvSummary}
+- Luc Chien HUD: ${powSummary}
+- Phan bo hanh dong (${logs.length} buoc): ${breakdownStr}
+- Cac moc tang truong ghi nhan duoc:
+${jumpsStr}
+
+NGU CANH KHAC:
+- Note goc nguoi dung: ${aiNotes || 'Chua co'}
 - Kinh nghiem da hoc truoc do: ${learnedNotes || 'Chua co'}
 - Cac diem AI phan van:
 ${uncertainText}
-- CAC LAN NGUOI DUNG PHAI CAN THIEP BANG TAY (do bot lam sai/bi ket):
+- Thao tac tay nguoi dung can thiep:
 ${interventionsText}
 
 Nhat ky thao tac:
 ${sampleLines.join('\n')}
 
 NHIEM VU:
-1. "summary": Tom tat ngan gon 2-3 cau tieng Viet ve phien vua chay (diem lam tot, diem bi ket/lap va cac lan nguoi dung phai can thiep tay neu co).
-2. "auto_learned": Toi da 3 quy tac ngan gon, cu the ma AI tu rut ra duoc tu nhat ky tren de lan chay sau khong lap lai sai sot (KHONG lap lai noi dung da co trong Note goc/Kinh nghiem cu; neu khong co bai hoc moi thi de mang rong []).
-3. "questions_for_user": Toi da 3 cau hoi cu the bang tieng Viet hoi lai nguoi dung QA ve nhung nut bam, popup, man hinh hoac thao tac tay nguoi dung da can thiep (neu moi thu chay muot khong co gi can hoi thi de []).
+1. "goal_status": "achieved" (dat muc tieu/tang ro ret), "partial" (tang nhe hoac moi dat 1 ve), hoac "stalled" (dung im/khong len Lv lan LC hoac bi ket).
+2. "growth_diagnosis": Phan tich 2-4 cau tieng Viet DUNG TRONG TAM dua tren so lieu tren: neu TANG NHIEU thi chi ro nho thao tac/tinh nang nao o Step nao; neu KHONG TANG thi chi ro vi sao (VD: ket shop nap, click lap, sai muc tieu, thieu tai nguyen, khong mo duoc man nang tuong...).
+3. "summary": Tom tat ngan gon 1-2 cau ve luong chay va can thiep tay (neu co).
+4. "auto_learned": Toi da 3 quy tac moi cu the giup lan sau tang Level/Luc chien hieu qua hon (khong lap lai Note goc).
+5. "refined_learned_rules": Gop + tinh gon danh sach quy tac AI tu hoc cu + moi thanh toi da 6 quy tac ngan gon nhat (bo quy tac trung hoac loi thoi).
+6. "questions_for_user": Toi da 3 cau hoi cu the cho QA ve cac cho ket/thao tac tay (neu muot thi de []).
 
 Tra ve JSON chuan:
-{"summary":"...","auto_learned":["..."],"questions_for_user":[{"id":"q1","context":"Step/tinh huong ngan gon","question":"Cau hoi ro rang cho nguoi dung?"}]}`;
+{"goal_status":"achieved|partial|stalled","growth_diagnosis":"...","summary":"...","auto_learned":["..."],"refined_learned_rules":["..."],"questions_for_user":[{"id":"q1","context":"Step/tinh huong","question":"Cau hoi?"}]}`;
 
   const res = await callVisionJson({
     apiKey,
     modelRef,
     prompt,
     base64Jpg: null,
-    maxOutputTokens: 700,
+    maxOutputTokens: 900,
   });
   const d = res.decision || {};
+  const validStatus = ['achieved', 'partial', 'stalled'].includes(d.goal_status) ? d.goal_status : 'partial';
   return {
+    goal_status: validStatus,
+    growth_diagnosis: String(d.growth_diagnosis || '').trim(),
     summary: String(d.summary || '').trim(),
     auto_learned: Array.isArray(d.auto_learned)
       ? d.auto_learned.map((x) => String(x || '').trim()).filter(Boolean).slice(0, 3)
+      : [],
+    refined_learned_rules: Array.isArray(d.refined_learned_rules)
+      ? d.refined_learned_rules.map((x) => String(x || '').trim()).filter(Boolean).slice(0, 6)
       : [],
     questions_for_user: Array.isArray(d.questions_for_user)
       ? d.questions_for_user
@@ -873,4 +973,177 @@ Tra ve JSON chuan:
     modelUsed: res.modelUsed || modelRef.current,
     tokens: res.usage?.totalTokens || 0,
   };
+}
+
+export async function researchGameOnline({
+  geminiApiKeys = [],
+  model = 'gemini-3.5-flash',
+  gameName = '',
+  nativeName = '',
+  gameUrl = '',
+  platform = 'web',
+  language = 'vi',
+  detectedPageTitle = '',
+  aiNotes = '',
+}) {
+  const keys = (geminiApiKeys || []).filter(Boolean);
+  if (keys.length === 0) {
+    throw new Error('Can it nhat 1 GEMINI_API_KEY de chay Research Google Search.');
+  }
+
+  const candidateModels = [
+    ...new Set([
+      model,
+      'gemini-3.5-flash',
+      'gemini-3.6-flash',
+      'gemini-3.8-flash',
+      'gemini-flash-latest',
+      'gemini-3.5-flash-lite',
+      'gemini-3.1-flash-lite-preview',
+    ]),
+  ].filter((m) => m && !retiredModels.has(m));
+
+  const searchPrompt = `Hay su dung Google Search de tim kiem huong dan cach choi, meo tan thu, cach tang Level nhanh va cach tang Luc chien hieu qua cho game duoi day:
+- Ten hien thi: "${gameName}"
+- Ten goc / Tu khoa tim kiem nguoi dung nhap: "${nativeName || 'Chua co'}"
+- Tieu de trang web tu dong lay duoc: "${detectedPageTitle || 'Khong co'}"
+- Nen tang: ${platform === 'mumu' ? 'Android Mobile (MuMu)' : 'Web H5'} | Ngon ngu game: ${language} | URL: ${gameUrl || 'Khong co'}
+- Ghi chu san co: ${aiNotes || 'Khong co'}
+
+QUY TAC CHONG BIA THONG TIN (BAT BUOC):
+- Chi tong hop tu cac nguon tim duoc qua Google Search thuc te (TapTap, 9Game, Wiki, Facebook, YouTube, Forum...).
+- Neu KHONG tim thay thong tin xac thuc khop voi game nay (vi la game clone/noi bo it tai lieu), hay dat "found": false va ghi ro trong "note" thay vi tu bia ten tinh nang tu game khac.
+- Neu TIM THAY ("found": true), hay trich xuat ngan gon, thuc dung de AI dieu khien UI game hieu duoc:
+  1. "level_tips": 2-3 y cach len Level nhanh (tinh nang cho nhieu EXP, main quest, sweep...).
+  2. "power_tips": 2-3 y cach tang Luc chien manh nhat (Gacha o dau, nang gi truoc, mo khoa gi...).
+  3. "traps_warnings": 1-2 luu y bay nap / cho khong nen tieu kim cuong bua bai.
+  4. "ui_keywords": Cac tu khoa nut/menu quan trong bang dung ngon ngu game (${language}) ma nguoi choi can bam.
+
+Tra ve DUY NHAT JSON chuan (khong markdown thua):
+{"found":boolean,"resolved_title":"Ten game chinh xac tim duoc","level_tips":["..."],"power_tips":["..."],"traps_warnings":["..."],"ui_keywords":["..."],"note":"..."}`;
+
+  const errs = [];
+  for (const modelName of candidateModels) {
+    for (const key of keys) {
+      const tag = `gem:${keyTag(key)}`;
+      const id = slotId(tag, modelName);
+      if ((slotCooldownUntil.get(id) || 0) > Date.now()) continue;
+      const url = `https://generativelanguage.googleapis.com/v1beta/models/${modelName}:generateContent`;
+      try {
+        const isGemini3Flash = /^gemini-3\./i.test(modelName) && /flash/i.test(modelName);
+        let allowThinkingCfg = isGemini3Flash;
+        let allowJsonMime = true;
+        let res = null;
+        for (let attempt = 0; attempt < 3; attempt += 1) {
+          const generationConfig = {
+            temperature: 0.2,
+            maxOutputTokens: 3072,
+            ...(allowJsonMime ? { responseMimeType: 'application/json' } : {}),
+            ...(allowThinkingCfg ? { thinkingConfig: { thinkingLevel: 'minimal' } } : {}),
+          };
+          res = await fetch(url, {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'x-goog-api-key': key,
+            },
+            body: JSON.stringify({
+              contents: [{ role: 'user', parts: [{ text: searchPrompt }] }],
+              tools: [{ google_search: {} }],
+              generationConfig,
+            }),
+            signal: AbortSignal.timeout(22000),
+          });
+          if (res.status === 400 && allowThinkingCfg) {
+            allowThinkingCfg = false;
+            continue;
+          }
+          // Mot so model cu khong cho ket hop Google Search tool voi JSON MIME.
+          if (res.status === 400 && allowJsonMime) {
+            allowJsonMime = false;
+            continue;
+          }
+          break;
+        }
+
+        if (res.ok) {
+          recordSlotCall(id, tag);
+          const data = await res.json();
+          const cand = data?.candidates?.[0] || {};
+          const rawText = cand?.content?.parts?.map((p) => p.text || '').join('\n') || '{}';
+          const chunks = cand?.groundingMetadata?.groundingChunks || [];
+          const sources = [];
+          const seenUrl = new Set();
+          for (const ch of chunks) {
+            const u = ch?.web?.uri;
+            const t = ch?.web?.title || u;
+            if (u && !seenUrl.has(u)) {
+              seenUrl.add(u);
+              sources.push({ title: t, url: u });
+            }
+          }
+
+          let parsed;
+          let parseFailed = false;
+          try {
+            parsed = safeParseJson(rawText);
+          } catch {
+            parseFailed = true;
+            parsed = {};
+          }
+          const usage = data?.usageMetadata || {};
+          const isFound = Boolean(parsed.found) || sources.length > 0;
+          const sections = [];
+          if (isFound) {
+            if (parsed.resolved_title) sections.push(`Game: ${parsed.resolved_title}`);
+            if (Array.isArray(parsed.level_tips) && parsed.level_tips.length) {
+              sections.push(`- Tăng Level: ${parsed.level_tips.join('; ')}`);
+            }
+            if (Array.isArray(parsed.power_tips) && parsed.power_tips.length) {
+              sections.push(`- Tăng Lực chiến: ${parsed.power_tips.join('; ')}`);
+            }
+            if (Array.isArray(parsed.traps_warnings) && parsed.traps_warnings.length) {
+              sections.push(`- Lưu ý/Tránh: ${parsed.traps_warnings.join('; ')}`);
+            }
+            if (Array.isArray(parsed.ui_keywords) && parsed.ui_keywords.length) {
+              sections.push(`- Từ khóa UI: ${parsed.ui_keywords.join(', ')}`);
+            }
+          }
+
+          return {
+            found: isFound,
+            resolvedTitle: parsed.resolved_title || detectedPageTitle || nativeName || gameName,
+            researchNotes: sections.join('\n'),
+            note:
+              (!parseFailed && parsed.note) ||
+              (isFound
+                ? 'Đã tổng hợp từ Google Search.'
+                : 'Không tìm thấy nguồn hướng dẫn xác thực cho game này.'),
+            sources: sources.slice(0, 6),
+            modelUsed: modelName,
+            tokens: usage.totalTokenCount || 0,
+          };
+        }
+
+        const errText = await res.text().catch(() => '');
+        if (res.status === 404) retiredModels.add(modelName);
+        else if (res.status === 429) {
+          const cd = classifyGemini429CooldownMs(errText);
+          slotCooldownUntil.set(id, Date.now() + cd.ms);
+        }
+        errs.push(`${modelName}:${res.status}`);
+        if (res.status === 400 || res.status === 404 || res.status === 429 || res.status === 503) {
+          continue;
+        }
+        throw new Error(`Gemini Search ${res.status} (${modelName}): ${errText.slice(0, 120)}`);
+      } catch (err) {
+        if (err.name === 'TimeoutError' || err.name === 'AbortError') {
+          errs.push(`${modelName}:timeout`);
+          continue;
+        }
+        throw err;
+      }
+    }
+  }
+  throw new Error(`Khong the chay Google Search Research: ${errs.join(' | ')}`);
 }

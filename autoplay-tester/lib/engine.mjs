@@ -3,7 +3,7 @@ import path from 'node:path';
 import { execFile } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import { chromium } from 'playwright-core';
-import { PROFILE_DIR, RUNS_DIR, appendLearnedNotes, getViewport } from './config.mjs';
+import { PROFILE_DIR, RUNS_DIR, appendLearnedNotes, getViewport, refineLearnedNotes } from './config.mjs';
 import {
   AdbVideoRecorder,
   captureMuMuScreen,
@@ -303,14 +303,20 @@ export class KklAutoRunner extends EventEmitter {
       allowDrag = false,
       aiNotes = '',
       learnedNotes = '',
+      researchNotes = '',
+      sessionGoal = 'both',
       durationSeconds,
       targetLevel,
+      targetPower,
       stepIntervalMs,
       maxRpm,
       browserChannel,
       modules,
       skipLoginWait,
     } = runConfig;
+    const normalizedGoal = ['level', 'power', 'both'].includes(sessionGoal) ? sessionGoal : 'both';
+    const parsedTargetLevel = Number(targetLevel || 0) || 0;
+    const parsedTargetPower = Number(targetPower || 0) || 0;
 
     if (geminiApiKeys.length === 0 && openaiApiKeys.length === 0) {
       throw new Error('Chua co GEMINI_API_KEY hoac OPENAI_API_KEY trong file .env');
@@ -342,7 +348,15 @@ export class KklAutoRunner extends EventEmitter {
       gameName: gameName || 'Game',
       elapsedSec: 0,
       durationSeconds,
+      sessionGoal: normalizedGoal,
+      targetLevel: parsedTargetLevel,
+      targetPower: parsedTargetPower,
       level: null,
+      startLevel: null,
+      levelDelta: null,
+      power: null,
+      startPower: null,
+      powerDelta: null,
       currentState: isMuMu ? 'Đang kết nối MuMu (ADB)' : 'Đang mở game',
       rpmCurrent: 0,
       maxRpm,
@@ -387,6 +401,23 @@ export class KklAutoRunner extends EventEmitter {
     let lastOpenedFeatureSpot = null;
     let lastActionDesc = '';
     let maxLevelSeen = 0;
+    let startLevel = null;
+    let endLevel = null;
+    let maxPowerSeen = 0;
+    let startPower = null;
+    let endPower = null;
+    const growthEvents = [];
+    const actionCounts = {
+      quest_bar: 0,
+      upgrade: 0,
+      side_quest: 0,
+      event_claim: 0,
+      dialogue: 0,
+      tutorial_ring: 0,
+      combat: 0,
+      popup_close: 0,
+      wait_skip: 0,
+    };
     let stopReason = 'time_limit';
     let step = 0;
     let prevGray = null;
@@ -780,6 +811,7 @@ export class KklAutoRunner extends EventEmitter {
           ) {
             skippedCalls += 1;
             consecutiveSkips += 1;
+            actionCounts.wait_skip += 1;
             const skipState = isLoadingWait ? 'loading' : lastDecisionState || 'combat';
             const skipEntry = {
               step,
@@ -938,6 +970,8 @@ export class KklAutoRunner extends EventEmitter {
               allowDrag,
               aiNotes,
               learnedNotes,
+              researchNotes,
+              sessionGoal: normalizedGoal,
               base64Jpg: apiBase64,
               modules,
               elapsedSec,
@@ -960,13 +994,64 @@ export class KklAutoRunner extends EventEmitter {
             continue;
           }
 
-          if (typeof decision.detected_level === 'number' && decision.detected_level > maxLevelSeen) {
-            maxLevelSeen = decision.detected_level;
+          const isMainHud = decision.is_main_hud_stats !== false;
+          if (isMainHud && typeof decision.detected_level === 'number' && decision.detected_level > 0) {
+            const lv = Math.round(decision.detected_level);
+            const isSpike =
+              endLevel !== null &&
+              endLevel > 0 &&
+              (lv < endLevel * 0.5 || (endLevel >= 10 && lv > endLevel * 5));
+            if (!isSpike) {
+              if (startLevel === null) startLevel = lv;
+              if (endLevel !== null && lv > endLevel) {
+                growthEvents.push({
+                  step,
+                  elapsedSec: Number(elapsedSec.toFixed(1)),
+                  metric: 'level',
+                  from: endLevel,
+                  to: lv,
+                  afterState: lastDecisionState || decision.state || '',
+                  afterAction: lastActionDesc || decision.reason || '',
+                });
+              }
+              endLevel = lv;
+              if (lv > maxLevelSeen) maxLevelSeen = lv;
+            }
           }
 
-          if (targetLevel > 0 && maxLevelSeen >= targetLevel) {
+          if (isMainHud && typeof decision.detected_power === 'number' && decision.detected_power > 0) {
+            const pw = Math.round(decision.detected_power);
+            const isSpike =
+              endPower !== null &&
+              endPower > 0 &&
+              (pw < endPower * 0.5 || (endPower >= 1000 && pw > endPower * 20));
+            if (!isSpike) {
+              if (startPower === null) startPower = pw;
+              if (endPower !== null && pw > endPower) {
+                growthEvents.push({
+                  step,
+                  elapsedSec: Number(elapsedSec.toFixed(1)),
+                  metric: 'power',
+                  from: endPower,
+                  to: pw,
+                  afterState: lastDecisionState || decision.state || '',
+                  afterAction: lastActionDesc || decision.reason || '',
+                });
+              }
+              endPower = pw;
+              if (pw > maxPowerSeen) maxPowerSeen = pw;
+            }
+          }
+
+          if (parsedTargetLevel > 0 && maxLevelSeen >= parsedTargetLevel) {
             fs.writeFileSync(path.join(shotsDir, `final_lv${maxLevelSeen}.${isMuMu ? 'png' : 'jpg'}`), frameBuf);
             stopReason = `Dat cap do muc tieu Lv.${maxLevelSeen}`;
+            fullLogs.push({ step, elapsedSec: Number(elapsedSec.toFixed(1)), ...decision, tokens: usage.totalTokens });
+            break;
+          }
+          if (parsedTargetPower > 0 && maxPowerSeen >= parsedTargetPower) {
+            fs.writeFileSync(path.join(shotsDir, `final_power${maxPowerSeen}.${isMuMu ? 'png' : 'jpg'}`), frameBuf);
+            stopReason = `Dat luc chien muc tieu ${maxPowerSeen.toLocaleString()}`;
             fullLogs.push({ step, elapsedSec: Number(elapsedSec.toFixed(1)), ...decision, tokens: usage.totalTokens });
             break;
           }
@@ -1231,6 +1316,16 @@ export class KklAutoRunner extends EventEmitter {
             this.emit('update', { type: 'uncertain', data: uItem });
           }
 
+          const stateKey = decision.state || '';
+          if (stateKey === 'quest_bar') actionCounts.quest_bar += 1;
+          else if (stateKey === 'upgrade' || stateKey === 'upgrade_red_dot') actionCounts.upgrade += 1;
+          else if (stateKey === 'side_quest') actionCounts.side_quest += 1;
+          else if (stateKey === 'event_claim') actionCounts.event_claim += 1;
+          else if (stateKey === 'dialogue') actionCounts.dialogue += 1;
+          else if (stateKey === 'tutorial_ring') actionCounts.tutorial_ring += 1;
+          else if (stateKey === 'combat') actionCounts.combat += 1;
+          else if (stateKey === 'popup' || stateKey === 'iap_trap') actionCounts.popup_close += 1;
+
           lastDecisionState = decision.state || '';
           const moveDescExtra =
             toPixelX !== null
@@ -1242,6 +1337,8 @@ export class KklAutoRunner extends EventEmitter {
             elapsedSec: Number(elapsedSec.toFixed(1)),
             state: decision.state,
             detected_level: decision.detected_level,
+            detected_power: decision.detected_power ?? null,
+            is_main_hud_stats: decision.is_main_hud_stats !== false,
             action: decision.action,
             x: pixelX,
             y: pixelY,
@@ -1257,9 +1354,16 @@ export class KklAutoRunner extends EventEmitter {
           };
           fullLogs.push(entry);
           this.pushLog(entry);
+          const curLevel = endLevel || maxLevelSeen || null;
+          const curPower = endPower || maxPowerSeen || null;
           this.emitSnapshot({
             elapsedSec: Number(((Date.now() - startMs) / 1000).toFixed(1)),
-            level: maxLevelSeen || null,
+            level: curLevel,
+            startLevel,
+            levelDelta: startLevel !== null && curLevel !== null ? curLevel - startLevel : null,
+            power: curPower,
+            startPower,
+            powerDelta: startPower !== null && curPower !== null ? curPower - startPower : null,
             currentState: decision.state,
             rpmCurrent: apiCallTimestamps.filter((t) => Date.now() - t < 60000).length,
             totalTokens,
@@ -1344,15 +1448,47 @@ export class KklAutoRunner extends EventEmitter {
 
       fs.writeFileSync(path.join(runDir, 'steps_log.json'), JSON.stringify(fullLogs, null, 2), 'utf8');
 
+      const finalLevel = endLevel ?? (maxLevelSeen > 0 ? maxLevelSeen : null);
+      const deltaLevel = startLevel !== null && finalLevel !== null ? finalLevel - startLevel : null;
+      const finalPower = endPower ?? (maxPowerSeen > 0 ? maxPowerSeen : null);
+      const deltaPower = startPower !== null && finalPower !== null ? finalPower - startPower : null;
+      const growthMetrics = {
+        sessionGoal: normalizedGoal,
+        targetLevel: parsedTargetLevel,
+        targetPower: parsedTargetPower,
+        startLevel,
+        endLevel: finalLevel,
+        maxLevelSeen: maxLevelSeen > 0 ? maxLevelSeen : null,
+        deltaLevel,
+        startPower,
+        endPower: finalPower,
+        maxPowerSeen: maxPowerSeen > 0 ? maxPowerSeen : null,
+        deltaPower,
+        growthEvents: growthEvents.slice(-25),
+        actionBreakdown: actionCounts,
+      };
+      const goalLabelMap = {
+        level: 'Tăng Level nhanh',
+        power: 'Tăng Lực chiến (CP)',
+        both: 'Cân bằng cả Level & Lực chiến',
+      };
+      const goalTargetParts = [];
+      if (parsedTargetLevel > 0) goalTargetParts.push(`Đích Lv.${parsedTargetLevel}`);
+      if (parsedTargetPower > 0) goalTargetParts.push(`Đích LC ${parsedTargetPower.toLocaleString()}`);
+      const goalDisplay = `${goalLabelMap[normalizedGoal]}${goalTargetParts.length ? ` (${goalTargetParts.join(', ')})` : ''}`;
+
       const uncertainItems = fullLogs.filter((l) => l.uncertain_note);
       const summaryMd = [
         `# KKL Auto - Kết Quả Test Gameplay`,
         `- **Game**: ${gameName || 'Game'} (${isMuMu ? `MuMu ADB: ${targetDevice || adbDevice || 'auto'}` : gameUrl})`,
         `- **Khung hình & Ngôn ngữ**: ${orientation === 'landscape' ? 'Ngang 16:9' : 'Dọc 9:16'} (${viewport.width}x${viewport.height}) · ${language}`,
+        `- **Mục tiêu phiên**: ${goalDisplay}`,
         `- **Thứ tự ưu tiên**: ${prioritySummary}`,
         `- **Model Vision**: ${modelRef.current}`,
         `- **Thời gian chạy**: ${totalElapsed}s / Mục tiêu ${durationSeconds}s (${(durationSeconds / 60).toFixed(1)}p) · Max RPM: ${maxRpm > 0 ? maxRpm : 'Không giới hạn'}`,
-        `- **Level cao nhất ghi nhận**: ${maxLevelSeen || 'Chưa đọc được'}`,
+        `- **Tăng trưởng Level**: ${startLevel !== null ? `Lv.${startLevel} → Lv.${finalLevel ?? startLevel} (${deltaLevel >= 0 ? '+' : ''}${deltaLevel ?? 0})` : maxLevelSeen ? `Cao nhất Lv.${maxLevelSeen}` : 'Chưa đọc được'}`,
+        `- **Tăng trưởng Lực chiến**: ${startPower !== null ? `${startPower.toLocaleString()} → ${(finalPower ?? startPower).toLocaleString()} (${deltaPower >= 0 ? '+' : ''}${(deltaPower ?? 0).toLocaleString()})` : 'Chưa đọc được'}`,
+        `- **Phân bổ hành động**: Nhiệm vụ=${actionCounts.quest_bar} | Nâng cấp=${actionCounts.upgrade} | Phó bản=${actionCounts.side_quest} | Event=${actionCounts.event_claim} | Thoại=${actionCounts.dialogue} | Hướng dẫn=${actionCounts.tutorial_ring} | Đóng popup=${actionCounts.popup_close} | Skip FrameDiff=${actionCounts.wait_skip}`,
         `- **Lý do dừng**: ${stopReason}`,
         `- **Tổng số bước**: ${fullLogs.length} (Gọi API: ${apiCalls} | Bỏ qua nhờ Frame-Diff: ${skippedCalls})`,
         `- **Tổng Token thực tế**: ${totalTokens.toLocaleString()} (Input: ${totalPromptTokens.toLocaleString()} | Output: ${totalOutputTokens.toLocaleString()})`,
@@ -1368,7 +1504,7 @@ export class KklAutoRunner extends EventEmitter {
         `## Chi tiết các bước`,
         ...fullLogs.map(
           (l) =>
-            `- \`${l.elapsedSec}s\` [Step ${l.step} | Lv:${l.detected_level ?? '?'}${l.tokens ? ` | ${l.tokens} tok` : ''}] **${l.state}** → \`${l.action}\` (${l.x ?? '-'}, ${l.y ?? '-'}${l.to_x != null ? ` -> ${l.to_x}, ${l.to_y}` : ''}${l.move_dir ? ` [${l.move_dir}]` : ''}${l.hold_ms ? ` ${l.hold_ms}ms` : ''}${l.repeat > 1 ? ` x${l.repeat}` : ''}): ${l.reason || l.error}`
+            `- \`${l.elapsedSec}s\` [Step ${l.step} | Lv:${l.detected_level ?? '?'}${l.detected_power != null ? ` | LC:${l.detected_power}` : ''}${l.tokens ? ` | ${l.tokens} tok` : ''}] **${l.state}** → \`${l.action}\` (${l.x ?? '-'}, ${l.y ?? '-'}${l.to_x != null ? ` -> ${l.to_x}, ${l.to_y}` : ''}${l.move_dir ? ` [${l.move_dir}]` : ''}${l.hold_ms ? ` ${l.hold_ms}ms` : ''}${l.repeat > 1 ? ` x${l.repeat}` : ''}): ${l.reason || l.error}`
         ),
       ].join('\n');
       const reportPath = path.join(runDir, 'report.md');
@@ -1379,24 +1515,30 @@ export class KklAutoRunner extends EventEmitter {
         this.emitSnapshot({
           mp4Path,
           reportPath,
-          currentState: 'AI đang tự phân tích report & rút kinh nghiệm...',
+          currentState: 'AI đang tự phân tích tăng trưởng & rút kinh nghiệm...',
         });
         try {
           const fb = await analyzeRunForFeedback({
             apiKey,
             modelRef,
             gameName: gameName || 'Game',
+            sessionGoal: normalizedGoal,
             aiNotes,
             learnedNotes,
             stopReason,
             totalElapsedSec: totalElapsed,
             maxLevelSeen,
+            growthMetrics,
             uncertainItems,
             humanInterventions,
             fullLogs,
           });
-          if (gameId && fb.auto_learned.length > 0) {
-            appendLearnedNotes(gameId, fb.auto_learned);
+          if (gameId) {
+            if (Array.isArray(fb.refined_learned_rules) && fb.refined_learned_rules.length > 0) {
+              refineLearnedNotes(gameId, fb.refined_learned_rules);
+            } else if (Array.isArray(fb.auto_learned) && fb.auto_learned.length > 0) {
+              appendLearnedNotes(gameId, fb.auto_learned);
+            }
           }
           postRunFeedback = {
             status: 'ready',
@@ -1404,6 +1546,10 @@ export class KklAutoRunner extends EventEmitter {
             runDir,
             gameId,
             gameName: gameName || 'Game',
+            sessionGoal: normalizedGoal,
+            goal_status: fb.goal_status || 'unknown',
+            growth_diagnosis: fb.growth_diagnosis || '',
+            growthMetrics,
             summary: fb.summary,
             auto_learned: fb.auto_learned,
             questions_for_user: fb.questions_for_user,
@@ -1417,6 +1563,11 @@ export class KklAutoRunner extends EventEmitter {
           };
           fs.writeFileSync(path.join(runDir, 'feedback.json'), JSON.stringify(postRunFeedback, null, 2), 'utf8');
           const fbMd = [
+            '',
+            '## Đánh Giá Mục Tiêu & Tăng Trưởng',
+            `- **Mục tiêu**: ${goalDisplay}`,
+            `- **Trạng thái đạt mục tiêu**: ${fb.goal_status || 'unknown'}`,
+            `- **Chẩn đoán nguyên nhân**: ${fb.growth_diagnosis || 'Không có'}`,
             '',
             '## AI Tự Đánh Giá & Câu Hỏi Feedback',
             `- **Tóm tắt**: ${fb.summary || 'Không có'}`,
@@ -1454,6 +1605,10 @@ export class KklAutoRunner extends EventEmitter {
             runDir,
             gameId,
             gameName: gameName || 'Game',
+            sessionGoal: normalizedGoal,
+            goal_status: 'unknown',
+            growth_diagnosis: '',
+            growthMetrics,
             summary: `Không thể gọi AI tự tổng hợp (${fbErr.message}), bạn vẫn có thể giải thích các thao tác tay hoặc nhập hướng dẫn bên dưới.`,
             auto_learned: [],
             questions_for_user: [],

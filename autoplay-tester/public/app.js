@@ -10,6 +10,39 @@ const DURATION_STORAGE_KEY = 'kkl_duration_min';
 const MAX_RPM_STORAGE_KEY = 'kkl_max_rpm';
 const MAX_RPM_ENV_SYNC_KEY = 'kkl_env_max_rpm';
 const MODULES_STORAGE_KEY = 'kkl_modules_v1';
+const GOAL_STORAGE_KEY = 'kkl_session_goal_v1';
+
+function formatCompactNumber(num) {
+  if (num === null || num === undefined || !Number.isFinite(Number(num))) return '-';
+  const n = Math.round(Number(num));
+  const abs = Math.abs(n);
+  if (abs >= 1e9) return `${(n / 1e9).toFixed(2).replace(/\.00$/, '')}B`;
+  if (abs >= 1e6) return `${(n / 1e6).toFixed(2).replace(/\.00$/, '')}M`;
+  if (abs >= 1e4) return `${(n / 1e3).toFixed(1).replace(/\.0$/, '')}K`;
+  return n.toLocaleString();
+}
+
+function applyGoalPresetToModules(goal) {
+  const orderByGoal = {
+    level: ['main_quest', 'dungeon_boss', 'claim_events', 'upgrade_power', 'scout_shop'],
+    power: ['upgrade_power', 'main_quest', 'dungeon_boss', 'claim_events', 'scout_shop'],
+    both: ['main_quest', 'upgrade_power', 'dungeon_boss', 'claim_events', 'scout_shop'],
+  };
+  const order = orderByGoal[goal] || orderByGoal.both;
+  const rankMap = new Map(order.map((id, i) => [id, i]));
+  modules.sort((a, b) => (rankMap.get(a.id) ?? 99) - (rankMap.get(b.id) ?? 99));
+  if (goal === 'level') {
+    modules.forEach((m) => {
+      if (m.id === 'main_quest' || m.id === 'dungeon_boss') m.enabled = true;
+    });
+  } else if (goal === 'power') {
+    modules.forEach((m) => {
+      if (m.id === 'upgrade_power' || m.id === 'main_quest') m.enabled = true;
+    });
+  }
+  saveModulesToStorage();
+  renderModules();
+}
 
 function saveModulesToStorage() {
   try {
@@ -125,6 +158,7 @@ function syncPlatformVisibility() {
   el('urlGroup').classList.toggle('hidden', isMuMu || !isCustomWeb);
   el('gameProfileSummary').classList.toggle('hidden', !isEditing && !isCustomWeb);
   el('mumuStatusGroup').classList.toggle('hidden', !isMuMu);
+  el('sessionGoalGroup')?.classList.toggle('hidden', isGiftcode);
   el('autoplayModulesSection').classList.toggle('hidden', isGiftcode);
   el('durationGroup').classList.toggle('hidden', isGiftcode);
   el('giftcodePanel').classList.toggle('hidden', !isGiftcode);
@@ -150,8 +184,9 @@ function updateProfileSummary() {
   const langLabel = g.language === 'zh' ? 'Tiếng Trung' : g.language === 'en' ? 'Tiếng Anh' : 'Tiếng Việt';
   const dragLabel = g.allowDrag ? ' · Có kéo thả' : '';
   const pkgLabel = g.platform === 'mumu' && g.packageName ? ` · App: ${g.packageName}` : '';
+  const resLabel = g.researchNotes ? ' · 🌐 Đã Research' : '';
   const noteText = g.aiNotes ? ` | Note: ${g.aiNotes}` : ' | Chưa có Note riêng';
-  box.textContent = `${platLabel} · ${orientLabel} · ${langLabel}${dragLabel}${pkgLabel}${noteText}`;
+  box.textContent = `${platLabel} · ${orientLabel} · ${langLabel}${dragLabel}${pkgLabel}${resLabel}${noteText}`;
   if (!lastState || !['running', 'paused', 'waiting_login'].includes(lastState.status)) {
     applyPreviewOrientation(g.orientation);
   }
@@ -229,6 +264,10 @@ async function fetchInitialConfig() {
     el('visionStrategy').value = cfg.visionStrategy;
   }
   updateRpdHint();
+  const savedGoal = localStorage.getItem(GOAL_STORAGE_KEY);
+  if (el('sessionGoal') && ['level', 'power', 'both'].includes(savedGoal)) {
+    el('sessionGoal').value = savedGoal;
+  }
   modules = restoreModulesFromStorage(cfg.defaultModules || []);
   renderModules();
 }
@@ -361,6 +400,7 @@ function openGameEditor(gameToEdit) {
   editingGameId = gameToEdit ? gameToEdit.id : null;
   el('gameEditorTitle').textContent = gameToEdit ? `Sửa hồ sơ: ${gameToEdit.name}` : 'Thêm game mới';
   el('newGameName').value = gameToEdit ? gameToEdit.name : '';
+  if (el('newGameNativeName')) el('newGameNativeName').value = gameToEdit?.nativeName || '';
   el('newGamePlatform').value = gameToEdit?.platform || 'web';
   el('newGameUrl').value = gameToEdit ? gameToEdit.url : '';
   el('newGameAdbDevice').value = gameToEdit?.adbDevice || '';
@@ -369,8 +409,14 @@ function openGameEditor(gameToEdit) {
   el('newGameLang').value = gameToEdit?.language || 'vi';
   el('newGameAllowDrag').checked = Boolean(gameToEdit?.allowDrag);
   el('newGameNotes').value = gameToEdit?.aiNotes || '';
+  if (el('newGameResearchNotes')) el('newGameResearchNotes').value = gameToEdit?.researchNotes || '';
   if (el('newGameLearnedNotes')) el('newGameLearnedNotes').value = gameToEdit?.learnedNotes || '';
   el('newGameGiftcodeGuide').value = gameToEdit?.giftcodeGuide || '';
+  if (el('researchStatusHint')) {
+    el('researchStatusHint').textContent = gameToEdit?.researchNotes
+      ? 'Đã có kiến thức Research — có thể bấm lại để cập nhật'
+      : 'Tìm mẹo cày Lv, tăng Lực chiến & bẫy UI qua Google Search';
+  }
   syncEditorPlatformFields();
   el('addGameBox').classList.remove('hidden');
   syncPlatformVisibility();
@@ -423,7 +469,14 @@ function renderState(s) {
       ? `00:00 / ${formatSec(getDurationMinutes() * 60)}`
       : `${formatSec(s.elapsedSec)} / ${formatSec(s.durationSeconds)}`;
   el('btnConfirmReady').textContent = s.mode === 'giftcode' ? '🎁 BẮT ĐẦU NHẬP CODE' : '▶ BẮT ĐẦU AUTO-PLAY';
-  el('kpiLevel').textContent = s.level ? `Lv.${s.level}` : 'Lv.-';
+  el('kpiLevel').textContent = s.level
+    ? `Lv.${s.level}${s.levelDelta > 0 ? ` (+${s.levelDelta})` : ''}`
+    : 'Lv.-';
+  if (el('kpiPower')) {
+    el('kpiPower').textContent = s.power
+      ? `${formatCompactNumber(s.power)}${s.powerDelta > 0 ? ` (+${formatCompactNumber(s.powerDelta)})` : ''}`
+      : '-';
+  }
   const tokLabel = s.totalTokens >= 1000 ? `${(s.totalTokens / 1000).toFixed(1)}K` : String(s.totalTokens || 0);
   const rpmCur = s.rpmCurrent || 0;
   const rpmMax = s.status === 'idle' ? getMaxRpm() : s.maxRpm ?? getMaxRpm();
@@ -498,6 +551,44 @@ function renderPostRunFeedback(fb) {
   if (badge) {
     badge.textContent = fb.answered ? 'Đã lưu kiến thức cho AI' : 'Chờ bạn phản hồi';
     badge.className = `pill ${fb.answered ? 'pill-green' : 'pill-amber'}`;
+  }
+
+  const goalBox = el('feedbackGoalBox');
+  if (goalBox) {
+    const gm = fb.growthMetrics || null;
+    const hasGoalData = Boolean(fb.goal_status && fb.goal_status !== 'unknown') || Boolean(fb.growth_diagnosis) || Boolean(gm);
+    goalBox.classList.toggle('hidden', !hasGoalData);
+    if (hasGoalData) {
+      const statusLabels = {
+        achieved: { text: '✅ Đạt mục tiêu', cls: 'pill-green' },
+        partial: { text: '🟡 Đạt một phần', cls: 'pill-amber' },
+        stalled: { text: '⚠️ Chững lại / Không tăng', cls: 'pill-red' },
+        unknown: { text: 'ℹ️ Chưa đủ dữ liệu', cls: 'pill-amber' },
+      };
+      const st = statusLabels[fb.goal_status] || statusLabels.unknown;
+      const goalNames = {
+        level: 'Tăng Level',
+        power: 'Tăng Lực chiến',
+        both: 'Level & Lực chiến',
+      };
+      const chips = [`<span class="pill ${st.cls}">${st.text}</span>`];
+      chips.push(`<span class="goal-chip">Mục tiêu: ${esc(goalNames[fb.sessionGoal || gm?.sessionGoal] || 'Cân bằng')}</span>`);
+      if (gm?.startLevel != null && gm?.endLevel != null) {
+        const dLv = gm.deltaLevel ?? gm.endLevel - gm.startLevel;
+        chips.push(`<span class="goal-chip">Lv.${gm.startLevel} → Lv.${gm.endLevel} (${dLv >= 0 ? '+' : ''}${dLv})</span>`);
+      } else if (gm?.maxLevelSeen) {
+        chips.push(`<span class="goal-chip">Cao nhất Lv.${gm.maxLevelSeen}</span>`);
+      }
+      if (gm?.startPower != null && gm?.endPower != null) {
+        const dPw = gm.deltaPower ?? gm.endPower - gm.startPower;
+        chips.push(
+          `<span class="goal-chip">LC ${formatCompactNumber(gm.startPower)} → ${formatCompactNumber(gm.endPower)} (${dPw >= 0 ? '+' : ''}${formatCompactNumber(dPw)})</span>`
+        );
+      }
+      goalBox.innerHTML = `<div class="goal-metrics-row">${chips.join('')}</div>${
+        fb.growth_diagnosis ? `<div class="goal-diagnosis">${esc(fb.growth_diagnosis)}</div>` : ''
+      }`;
+    }
   }
 
   el('feedbackSummary').textContent = fb.summary || 'Đã hoàn tất phiên chạy.';
@@ -693,6 +784,7 @@ el('btnSaveNewGame').addEventListener('click', async () => {
   const payload = {
     id: editingGameId,
     name: el('newGameName').value.trim(),
+    nativeName: el('newGameNativeName')?.value.trim() || '',
     platform: el('newGamePlatform').value,
     url: el('newGameUrl').value.trim(),
     adbDevice: el('newGameAdbDevice').value.trim(),
@@ -701,6 +793,7 @@ el('btnSaveNewGame').addEventListener('click', async () => {
     language: el('newGameLang').value,
     allowDrag: el('newGameAllowDrag').checked,
     aiNotes: el('newGameNotes').value.trim(),
+    researchNotes: el('newGameResearchNotes')?.value.trim(),
     learnedNotes: el('newGameLearnedNotes')?.value.trim(),
     giftcodeGuide: el('newGameGiftcodeGuide').value.trim(),
   };
@@ -725,6 +818,64 @@ el('btnDeleteGame').addEventListener('click', async () => {
   if (res.ok && Array.isArray(data.games)) {
     games = data.games;
     renderGames(games[0]?.id || '');
+  }
+});
+
+el('sessionGoal')?.addEventListener('change', (e) => {
+  const goal = ['level', 'power', 'both'].includes(e.target.value) ? e.target.value : 'both';
+  localStorage.setItem(GOAL_STORAGE_KEY, goal);
+  applyGoalPresetToModules(goal);
+});
+
+el('btnResearchGame')?.addEventListener('click', async () => {
+  const gameName = el('newGameName').value.trim();
+  const nativeName = el('newGameNativeName')?.value.trim() || '';
+  const gameUrl = el('newGameUrl').value.trim();
+  const platform = el('newGamePlatform').value;
+  const language = el('newGameLang').value;
+  const aiNotes = el('newGameNotes').value.trim();
+  if (!gameName && !nativeName && !gameUrl) {
+    return alert('Vui lòng nhập Tên game hoặc Tên gốc/từ khóa trước khi Research.');
+  }
+  const btn = el('btnResearchGame');
+  const hint = el('researchStatusHint');
+  btn.disabled = true;
+  btn.textContent = '⏳ Đang Research...';
+  if (hint) hint.textContent = 'Đang tìm hướng dẫn cày Level & Lực chiến qua Google Search...';
+  try {
+    const res = await fetch('/api/games/research', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        gameId: editingGameId || '',
+        gameName,
+        nativeName,
+        gameUrl,
+        platform,
+        language,
+        aiNotes,
+      }),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      if (hint) hint.textContent = `❌ ${data.error || 'Lỗi khi Research'}`;
+    } else if (!data.found) {
+      if (hint) {
+        hint.textContent = `⚠️ ${data.note || 'Chưa tìm thấy guide uy tín — thử điền Tên gốc/từ khóa rõ hơn.'}`;
+      }
+    } else {
+      if (el('newGameResearchNotes')) el('newGameResearchNotes').value = data.researchNotes || '';
+      if (Array.isArray(data.games)) games = data.games;
+      const srcCount = Array.isArray(data.sources) ? data.sources.length : 0;
+      if (hint) {
+        hint.textContent = `✅ Đã tổng hợp (${srcCount} nguồn${data.detectedPageTitle ? ` · "${data.detectedPageTitle}"` : ''})`;
+      }
+    }
+  } catch {
+    if (hint) hint.textContent = '❌ Lỗi kết nối tới server khi Research.';
+  } finally {
+    btn.disabled = false;
+    btn.textContent = '🌐 Research cách chơi';
   }
 });
 
@@ -773,6 +924,10 @@ el('btnStart').addEventListener('click', async () => {
   localStorage.setItem(DURATION_STORAGE_KEY, String(durationMinutes));
   localStorage.setItem(MAX_RPM_STORAGE_KEY, String(maxRpm));
   saveModulesToStorage();
+  const sessionGoal = el('sessionGoal')?.value || 'both';
+  const targetLevel = Math.max(0, Math.round(Number(el('targetLevelInput')?.value || 0) || 0));
+  const targetPower = Math.max(0, Math.round(Number(el('targetPowerInput')?.value || 0) || 0));
+  localStorage.setItem(GOAL_STORAGE_KEY, sessionGoal);
   const payload = {
     gameId: matched?.id || '',
     gameName: matched ? matched.name : 'Game H5',
@@ -785,6 +940,10 @@ el('btnStart').addEventListener('click', async () => {
     allowDrag: Boolean(matched?.allowDrag),
     aiNotes: matched?.aiNotes || '',
     learnedNotes: matched?.learnedNotes || '',
+    researchNotes: matched?.researchNotes || '',
+    sessionGoal,
+    targetLevel,
+    targetPower,
     durationSeconds: Math.round(durationMinutes * 60),
     maxRpm,
     visionStrategy: el('visionStrategy')?.value || 'auto_fallback',

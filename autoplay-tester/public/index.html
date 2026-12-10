@@ -59,6 +59,7 @@
             <option value="mumu">Nền tảng: Giả lập MuMu</option>
           </select>
         </div>
+        <input id="newGameNativeName" type="text" placeholder="Tên gốc / từ khóa tìm kiếm (tùy chọn, VD: Wukong: Chiến Long Kỳ)" />
         <input id="newGameUrl" type="text" placeholder="URL game (https://...)" />
         <div id="mumuEditorFields" class="mumu-fields hidden">
           <div class="game-picker-row">
@@ -86,6 +87,11 @@
           <span>Game có kéo thả / Joystick né chiêu (Drag &amp; Roguelike)</span>
         </label>
         <textarea id="newGameNotes" rows="3" placeholder="Note đặc tính riêng cho AI (VD: Thanh nhiệm vụ nằm góc trên trái; Bấm bỏ qua góc phải; Không mở Đấu trường trước Lv.15...)"></textarea>
+        <div class="research-bar">
+          <button id="btnResearchGame" type="button" class="btn-mini btn-research">🌐 Research cách chơi</button>
+          <span id="researchStatusHint" class="research-hint">Tìm mẹo cày Lv, tăng Lực chiến &amp; bẫy UI qua Google Search</span>
+        </div>
+        <textarea id="newGameResearchNotes" rows="4" placeholder="Kiến thức Research Online (tự điền khi bấm nút Research; AI sẽ đọc mục này mỗi bước)..."></textarea>
         <textarea id="newGameLearnedNotes" rows="3" placeholder="Kinh nghiệm AI tự học & bạn đã dạy sau các lần chạy (tự động cập nhật; có thể sửa/xóa khi cần)..."></textarea>
         <textarea id="newGameGiftcodeGuide" rows="2" placeholder="Note hướng dẫn vào chỗ nhập code (tùy chọn, VD: Sảnh Phúc Lợi -> Mã Kích Hoạt -> nhập code -> Nhận Thưởng)"></textarea>
         <div class="add-game-actions">
@@ -139,6 +145,25 @@
         <span>Tự chạy luôn sau 3.5s (nếu đã đăng nhập sẵn trong profile)</span>
       </label>
 
+      <div id="sessionGoalGroup" class="form-group goal-box">
+        <label for="sessionGoal">Mục tiêu phiên Auto-Play</label>
+        <select id="sessionGoal">
+          <option value="both">Cân bằng cả Level &amp; Lực chiến</option>
+          <option value="level">Tăng Level nhanh (ưu tiên Quest / Phó bản EXP)</option>
+          <option value="power">Tăng Lực chiến (ưu tiên Nâng cấp / Chấm đỏ / Boss đồ)</option>
+        </select>
+        <div class="form-row goal-targets-row">
+          <div class="form-group">
+            <label for="targetLevelInput">Đích Lv (tùy chọn)</label>
+            <input id="targetLevelInput" type="number" min="0" placeholder="0 = bỏ qua" />
+          </div>
+          <div class="form-group">
+            <label for="targetPowerInput">Đích Lực chiến (tùy chọn)</label>
+            <input id="targetPowerInput" type="number" min="0" placeholder="0 = bỏ qua" />
+          </div>
+        </div>
+      </div>
+
       <div id="autoplayModulesSection">
         <div class="section-head">
           <span>THỨ TỰ ƯU TIÊN (Tick &amp; Kéo thả)</span>
@@ -181,6 +206,10 @@
           <span class="kpi-label">Cấp độ</span>
           <strong id="kpiLevel" class="kpi-val">Lv.-</strong>
         </div>
+        <div class="kpi-card">
+          <span class="kpi-label">Lực chiến</span>
+          <strong id="kpiPower" class="kpi-val accent-amber">-</strong>
+        </div>
         <div id="rpmCard" class="kpi-card kpi-rpm-ok">
           <span class="kpi-label">RPM &amp; Token</span>
           <strong id="kpiRpmTok" class="kpi-val accent-green">0/13 | 0 Tok</strong>
@@ -219,6 +248,7 @@
           <strong>🧠 AI Tự Học &amp; Hỏi Phản Hồi Sau Phiên</strong>
           <span id="feedbackBadge" class="pill pill-amber">Chờ phản hồi</span>
         </div>
+        <div id="feedbackGoalBox" class="feedback-goal-box hidden"></div>
         <div id="feedbackSummary" class="feedback-summary"></div>
         <div id="feedbackLearnedWrap" class="feedback-section hidden">
           <div class="feedback-label">AI đã tự rút kinh nghiệm &amp; ghi nhớ:</div>

@@ -26,6 +26,7 @@ export const DEFAULT_GAMES = [
   {
     id: 'than-ma-tu-tien',
     name: 'Thần Ma Tu Tiên',
+    nativeName: '',
     platform: 'web',
     url: 'https://play.choingay.vn/2100',
     adbDevice: '',
@@ -34,11 +35,13 @@ export const DEFAULT_GAMES = [
     language: 'vi',
     allowDrag: false,
     aiNotes: '',
+    researchNotes: '',
     giftcodeGuide: '',
   },
   {
     id: 'kiem-vu-phong-van',
     name: 'Kiếm Vũ Phong Vân',
+    nativeName: '',
     platform: 'web',
     url: 'https://play.choingay.vn/1046',
     adbDevice: '',
@@ -47,6 +50,7 @@ export const DEFAULT_GAMES = [
     language: 'vi',
     allowDrag: false,
     aiNotes: '',
+    researchNotes: '',
     giftcodeGuide: '',
   },
 ];
@@ -55,6 +59,7 @@ export function normalizeGame(g) {
   return {
     id: g.id || `game-${Date.now()}`,
     name: String(g.name || 'Game').trim(),
+    nativeName: String(g.nativeName || '').trim(),
     platform: g.platform === 'mumu' ? 'mumu' : 'web',
     url: String(g.url || '').trim(),
     adbDevice: String(g.adbDevice || '').trim(),
@@ -64,6 +69,7 @@ export function normalizeGame(g) {
     allowDrag: Boolean(g.allowDrag),
     aiNotes: String(g.aiNotes || '').trim(),
     learnedNotes: String(g.learnedNotes || '').trim(),
+    researchNotes: String(g.researchNotes || '').trim(),
     giftcodeGuide: String(g.giftcodeGuide || '').trim(),
   };
 }
@@ -126,6 +132,44 @@ export function appendLearnedNotes(gameId, newItems = [], maxLines = 14) {
     trimmed.shift();
   }
   games[idx] = normalizeGame({ ...games[idx], learnedNotes: trimmed.join('\n') });
+  saveGames(games);
+  return games[idx];
+}
+
+export function refineLearnedNotes(gameId, refinedAiRules = [], maxAiLines = 6) {
+  if (!gameId || !Array.isArray(refinedAiRules) || refinedAiRules.length === 0) return null;
+  const games = loadGames();
+  const idx = games.findIndex((g) => g.id === gameId);
+  if (idx < 0) return null;
+
+  const existingLines = String(games[idx].learnedNotes || '')
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean);
+
+  // Giu nguyen toan bo cac dong QA tu nhap tay, chi tinh gon cac dong AI tu hoc
+  const qaLines = existingLines.filter((l) => /\[QA\s/i.test(l));
+  const aiLines = [];
+  const seen = new Set(qaLines.map((l) => l.replace(/^[-•*\s]+/, '').toLowerCase()));
+
+  for (const raw of refinedAiRules) {
+    const clean = String(raw || '').replace(/[\r\n]+/g, ' ').trim();
+    if (!clean || /^(không rõ|chưa rõ|tạm bỏ qua|none)$/i.test(clean)) continue;
+    const bullet = /^[-•*]/.test(clean) ? clean : `- ${clean}`;
+    const key = bullet.replace(/^[-•*\s]+/, '').toLowerCase();
+    if (!seen.has(key)) {
+      seen.add(key);
+      aiLines.push(bullet);
+    }
+  }
+
+  const combined = [...aiLines.slice(0, maxAiLines), ...qaLines].slice(-12);
+  while (combined.length > 1 && combined.join('\n').length > 1800) {
+    const removableIdx = combined.findIndex((l) => !/\[QA\s/i.test(l));
+    if (removableIdx >= 0) combined.splice(removableIdx, 1);
+    else combined.shift();
+  }
+  games[idx] = normalizeGame({ ...games[idx], learnedNotes: combined.join('\n') });
   saveGames(games);
   return games[idx];
 }

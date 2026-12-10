@@ -2,6 +2,7 @@
   {
     "id": "than-ma-tu-tien",
     "name": "Thần Ma Tu Tiên",
+    "nativeName": "",
     "platform": "web",
     "url": "https://play.choingay.vn/2100",
     "adbDevice": "",
@@ -11,11 +12,13 @@
     "allowDrag": false,
     "aiNotes": "",
     "learnedNotes": "- Nếu màn hình Rèn hoặc Kỹ năng không phản hồi sau 2 lần click, thực hiện thoát về sảnh chính thay vì tiếp tục thử lại tại cùng một vị trí.\n- Khi gặp popup mua vật phẩm thiếu nguyên liệu, ưu tiên click vào vùng trống hoặc nút đóng thay vì cố gắng thực hiện nâng cấp tiếp.\n- Hạn chế click liên tục vào các nút có chấm đỏ nếu hệ thống đã ghi nhận trạng thái không khả dụng (không nâng cấp được) trong bước trước đó.",
+    "researchNotes": "",
     "giftcodeGuide": ""
   },
   {
     "id": "kiem-vu-phong-van",
     "name": "Kiếm Vũ Phong Vân",
+    "nativeName": "",
     "platform": "web",
     "url": "https://play.choingay.vn/1046",
     "adbDevice": "",
@@ -25,11 +28,13 @@
     "allowDrag": false,
     "aiNotes": "",
     "learnedNotes": "",
+    "researchNotes": "",
     "giftcodeGuide": ""
   },
   {
     "id": "chien-long-ky-oeg",
     "name": "Chiến Long Kỵ OEG",
+    "nativeName": "",
     "platform": "mumu",
     "url": "",
     "adbDevice": "127.0.0.1:7555",
@@ -39,11 +44,13 @@
     "allowDrag": false,
     "aiNotes": "1. Bảng Nhiệm Vụ ở BÊN TRÁI màn hình (ô \"Chính\" vàng). Thấy \"Đang treo máy\" hoặc \"Đang tìm đường\" thì giữ action=\"wait\".\n2. Hộp thoại có dòng đếm ngược (\"Xs sau bỏ qua\") mới là thoại NPC -> bấm bỏ qua ở góc dưới phải.\n3. Hộp thoại KHÔNG có đếm ngược bỏ qua (cô gái cầm bút lông + mũi tên vàng chỉ ra ngoài) là hướng dẫn bắt buộc -> KHÔNG bấm vào khung thoại, phải bấm đúng icon/nút đang phát sáng mà mũi tên vàng chĩa tới (VD icon BOSS, Phó Bản).\n4. Trong Tọa Kỵ / Sủng Vật: chữ \"Tăng Bậc (!)\" trên đỉnh bảng chỉ là tab tiêu đề (KHÔNG bấm). Hãy bấm nút sáng màu \"Tăng Cấp\" / \"Tăng Cấp Nhanh\" ở dưới hoặc đan có mũi tên xanh (↑) > 0.",
     "learnedNotes": "",
+    "researchNotes": "",
     "giftcodeGuide": "Vào mục Sảnh Phúc Lợi -> Chọn Tab Mã Kích Hoạt -> Nhập mã code -> bấm Nhận Thưởng"
   },
   {
     "id": "roguelike-shining-tower",
     "name": "Roguelike Shining Tower",
+    "nativeName": "",
     "platform": "web",
     "url": "https://syzt.adventure26.cn/nosdk/web-mobile/index.html",
     "adbDevice": "",
@@ -52,7 +59,24 @@
     "language": "zh",
     "allowDrag": true,
     "aiNotes": "A. SẢNH CHÍNH & PHÂN BIỆT ! ĐỎ vs <!> XANH:\n- VÒNG TRÒN ĐỎ có dấu ! TRẮNG ở góc icon = ĐANG CÓ THỨ CẦN LÀM/NHẬN (bắt buộc bấm!). Còn chữ <!> XANH LÁ nằm giữa màn hình icon 任务 chỉ là HÌNH TRANG TRÍ TĨNH — CẤM bấm 任务 nếu góc trên phải KHÔNG có vòng tròn ĐỎ ! trắng!\n- CỘT TRÁI (商城, 福利, 超值回馈, 神话降临, 新手礼包, 基金, 福利卡): CẤM bấm (toàn gói nạp NDT kể cả khi có ! đỏ).\n- CỤM GIỮA & CỘT PHẢI có ! ĐỎ / ↑ XANH: ưu tiên (1) 酒吧 (BAR ! đỏ) chiêu mộ tướng; (2) 英雄培养 (mũi tên xanh ↑) nâng cấp tướng — nếu màn trên xám chưa hiện tướng bấm tab 阵容 ở dưới hoặc chờ 1s; (3) 仓库 (!), 黑市 (! mua đồ vàng/free, né nạp 元), 挂机收益 (!), 开服豪礼 (!), 挑战关卡 (!), Hòm thư (525,835) và cột phải (萌新招待, 功能预告, 排行榜, 怪物图鉴, 心愿转盘) nếu có ! đỏ.\n- Nút thoát: popup giữa đóng [X] đỏ (300,839); màn toàn trang thoát nút vàng ↩ góc dưới trái (105,870).\nB. TRONG TRẬN ROGUELIKE:\n1. Đầu tầng đứng bục xanh chưa có quái: nhích chéo nhẹ 1 lần (up_left/up_right, hold_ms=400). Có quái/Boss/đạn: CẤM đi thẳng \"up\"! Giữ nửa dưới sân, chạy left/right/down_left/down_right (hold_ms=550) để né đạn.\n2. Popup quái mới (>>> 新怪出现 <<<): click đóng ngay.\n3. Sạch quái thấy hộp cứu trợ / cầu tím: action=\"move\" chạy thẳng tới nhặt (hold_ms=950).\n4. Bảng 3 thẻ kỹ năng: dừng chạy, click chọn 1 thẻ (ưu tiên 最多玩家选择, tránh 刷新).\n5. Thấy CONGRATULATIONS + EXIT: đi \"up\" (hold_ms=1100). Màn đen loading: action=\"wait\".",
-    "learnedNotes": "- Khi màn hình loading kéo dài, nếu xuất hiện nút bấm lạ không nằm trong danh sách tọa độ chuẩn, cần ưu tiên thử click vào vùng trung tâm màn hình trước khi báo lỗi.\n- Hạn chế lặp lại thao tác thoát (105, 881) quá nhiều lần trong một chu kỳ ngắn; nếu đã thoát 3 lần liên tiếp mà vẫn quay lại màn hình cũ, hãy thực hiện thao tác 'wait' lâu hơn để hệ thống ổn định.\n- [QA giải đáp \"Tọa độ (301, 739) người dùng click là nút 'Vào game' hay là một nút quảng cáo/po\"] => Đây là nút vào game, bắt buộc bấm để truy cập vào game\n- [QA giải đáp \"Việc bot liên tục vào màn hình 英雄培养 rồi thoát ra cho thấy AI đang hiểu lầm trạng\"] => AI đang click quá nhanh màn hình nâng cấp chưa kịp load xong thì đã thoát ra ngoài rồi\n- [QA giải thích thao tác tay (54.2s @ loading: Click (301,739))] => Bỏ qua\n- Nếu sau 30s không có thay đổi trạng thái màn hình sau khi click đăng nhập, cần thực hiện thao tác click lại vào vùng trung tâm thay vì chỉ chờ đợi thụ động.\n- Khi đã click vào một mục có dấu chấm đỏ mà màn hình không chuyển tiếp sau 10s, cần chủ động chuyển sang kiểm tra các mục ưu tiên khác trong danh sách thay vì lặp lại thao tác cũ.\n- [QA giải đáp \"Tại màn hình loading, nếu quá 30s không vào được game, tôi có nên thử click vào \"] => Quá 15s thôi bạn nên click thử lại -> Quá 60s thì tự động tắt đi giúp tôi\n- [QA giải đáp \"Việc click vào vùng trống (300, 868) để đóng popup có hiệu quả ổn định không, ha\"] => Có hiệu quả, khi có từ ấn ra ngoài thì cứ ấn ra bất kỳ vùng nào tối (ưu tiên vùng rìa) là được nhé\n- [QA hướng dẫn thêm] mỗi lần chỉ nên tập trung 1 thao tác đến khi hoàn thành tính năng đó, ví dụ nâng tướng thì nâng đến khi hết tài nguyên rồi mới chuyển sang làm việc khác",
+    "learnedNotes": "- [QA giải đáp \"Tọa độ (301, 739) người dùng click là nút 'Vào game' hay là một nút quảng cáo/po\"] => Đây là nút vào game, bắt buộc bấm để truy cập vào game\n- [QA giải đáp \"Việc bot liên tục vào màn hình 英雄培养 rồi thoát ra cho thấy AI đang hiểu lầm trạng\"] => AI đang click quá nhanh màn hình nâng cấp chưa kịp load xong thì đã thoát ra ngoài rồi\n- [QA giải thích thao tác tay (54.2s @ loading: Click (301,739))] => Bỏ qua\n- Nếu sau 30s không có thay đổi trạng thái màn hình sau khi click đăng nhập, cần thực hiện thao tác click lại vào vùng trung tâm thay vì chỉ chờ đợi thụ động.\n- Khi đã click vào một mục có dấu chấm đỏ mà màn hình không chuyển tiếp sau 10s, cần chủ động chuyển sang kiểm tra các mục ưu tiên khác trong danh sách thay vì lặp lại thao tác cũ.\n- [QA giải đáp \"Tại màn hình loading, nếu quá 30s không vào được game, tôi có nên thử click vào \"] => Quá 15s thôi bạn nên click thử lại -> Quá 60s thì tự động tắt đi giúp tôi\n- [QA giải đáp \"Việc click vào vùng trống (300, 868) để đóng popup có hiệu quả ổn định không, ha\"] => Có hiệu quả, khi có từ ấn ra ngoài thì cứ ấn ra bất kỳ vùng nào tối (ưu tiên vùng rìa) là được nhé\n- [QA hướng dẫn thêm] mỗi lần chỉ nên tập trung 1 thao tác đến khi hoàn thành tính năng đó, ví dụ nâng tướng thì nâng đến khi hết tài nguyên rồi mới chuyển sang làm việc khác\n- Nếu sau 15s click đăng nhập mà không có phản hồi, thực hiện click vào vùng trung tâm màn hình thay vì lặp lại tọa độ cũ.\n- Khi gặp popup sự kiện, nếu click vùng trống (300, 868) không hiệu quả sau 2 lần, hãy chuyển sang thử click vào các nút đóng cụ thể (như 313, 837) trước khi báo lỗi.\n- Hạn chế lặp lại thao tác click vào cùng một vị trí (như nút bắt đầu ải) quá 3 lần liên tiếp trong thời gian ngắn để tránh gây xung đột lệnh.",
+    "researchNotes": "",
+    "giftcodeGuide": ""
+  },
+  {
+    "id": "tam-quoc-phan-cong-thuc-tinh",
+    "name": "Tam Quốc Phản Công: Thức Tỉnh",
+    "nativeName": "",
+    "platform": "web",
+    "url": "https://play.choingay.vn/1031",
+    "adbDevice": "",
+    "packageName": "",
+    "orientation": "portrait",
+    "language": "vi",
+    "allowDrag": false,
+    "aiNotes": "Quay vòng quay để nhận thưởng \nGame xếp đội hình treo máy đánh quái",
+    "learnedNotes": "",
+    "researchNotes": "",
     "giftcodeGuide": ""
   }
 ]
