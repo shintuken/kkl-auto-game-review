@@ -161,7 +161,7 @@ export async function getFlashModelCandidates(apiKeys, preferredModel) {
   return [...new Set(preferredOrder)].filter(notRetired);
 }
 
-function describeModuleRule(mod, rank, elapsedSec, durationSeconds, isRoguelikeMode = false) {
+function describeModuleRule(mod, rank, isRoguelikeMode = false) {
   const opts = mod.options || {};
   switch (mod.id) {
     case 'main_quest':
@@ -188,9 +188,8 @@ function describeModuleRule(mod, rank, elapsedSec, durationSeconds, isRoguelikeM
       return `#${rank} EVENT/PHÚC LỢI: Mở chấm đỏ Phúc Lợi/Điểm danh/Thư/Thành tựu/Sự kiện -> state="event_claim", bấm "Nhận"/"Nhận miễn phí". Gặp thanh toán/VNĐ/QR -> bấm X ngay.`;
 
     case 'scout_shop': {
-      const nearEnd = durationSeconds - elapsedSec <= 90;
-      if (opts.lastMinutesOnly && !nearEnd) {
-        return `#${rank} SHOP (CHỜ 90s CUỐI): Chưa tới 90s cuối, chưa mở Shop.`;
+      if (opts.lastMinutesOnly) {
+        return `#${rank} SHOP/IAA (CHẾ ĐỘ 90s CUỐI): Khi trạng thái bước báo CHƯA TỚI thì CẤM mở Shop. Khi báo ĐÃ VÀO 90s CUỐI, được mở Shop/Thẻ tháng/Gói tân thủ/QC để ghi hình (KHÔNG mua tiền thật), xong bấm X -> state="scout_shop".`;
       }
       return `#${rank} SHOP/IAA: Mở Shop/Thẻ tháng/Gói tân thủ/QC để ghi hình (KHÔNG mua tiền thật), xong bấm X -> state="scout_shop".`;
     }
@@ -269,7 +268,7 @@ export function buildDynamicPromptParts({
   const moduleRules =
     enabledModules.length > 0
       ? enabledModules
-          .map((m, idx) => describeModuleRule(m, idx + 1, elapsedSec, durationSeconds, isRoguelikeMode))
+          .map((m, idx) => describeModuleRule(m, idx + 1, isRoguelikeMode))
           .join('\n')
       : '#1: Làm theo vòng vàng NPC và đóng popup nạp tiền.';
 
@@ -363,7 +362,12 @@ ${moduleRules}
 Trả JSON (0..1000, trái->phải, trên->dưới):
 {"state":"${allowedStates}","detected_level":number|null,"detected_power":number|null,"is_main_hud_stats":boolean,"action":"${actionList}","x_norm":number,"y_norm":number${dragSchema},"repeat_clicks":number,"extra_clicks":[{"x_norm":number,"y_norm":number,"delay_ms":number}]|null,"uncertain_note":string|null,"reason":"<=10 từ tiếng Việt"}`;
 
-  const userPrompt = `${elapsedSec.toFixed(0)}s/${durationSeconds}s. Trước: ${lastActionDesc || 'Không'}.${modeHint ? `\nLƯU Ý: ${modeHint}` : ''}`;
+  let userPrompt = `${elapsedSec.toFixed(0)}s/${durationSeconds}s. Trước: ${lastActionDesc || 'Không'}.${modeHint ? `\nLƯU Ý: ${modeHint}` : ''}`;
+  if (enabledModules.some((m) => m.id === 'scout_shop' && m.options?.lastMinutesOnly)) {
+    userPrompt += durationSeconds - elapsedSec <= 90
+      ? '\nShop 90s cuối: ĐÃ VÀO 90s CUỐI (được mở ghi hình)'
+      : '\nShop 90s cuối: CHƯA TỚI (không mở)';
+  }
   return { systemPrompt, userPrompt };
 }
 

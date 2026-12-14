@@ -16,6 +16,7 @@ import {
   sendEnterMuMu,
   swipeMuMu,
   tapMuMu,
+  tapBurstMuMu,
   typeTextMuMu,
 } from './adb.mjs';
 import {
@@ -394,6 +395,10 @@ export class KklAutoRunner extends EventEmitter {
     const fullLogs = [];
     const humanInterventions = [];
     let latestFrameBuf = null;
+    let reusableFrame = null;
+    let lastMissedClick = null;
+    let checkedClicksTotal = 0;
+    let missedClicksTotal = 0;
     let lastHumanEventAt = 0;
     const recentClicks = [];
     const apiCallTimestamps = [];
@@ -748,6 +753,55 @@ export class KklAutoRunner extends EventEmitter {
           return captureGrayOnly(this.activePage, orientation);
         };
 
+        const captureFrame = async () => {
+          if (isMuMu) {
+            const cap = captureMuMuScreen(adbExec, targetDevice);
+            const frameBuf = cap.pngBuffer;
+            lastCapturedBuf = frameBuf;
+            if (adbRecorder) adbRecorder.recordFallbackFrame(frameBuf);
+            if (cap.dims && (cap.dims.width !== viewport.width || cap.dims.height !== viewport.height)) {
+              viewport = cap.dims;
+              orientation = viewport.width >= viewport.height ? 'landscape' : 'portrait';
+            }
+            return frameBuf;
+          }
+          latestFrameBuf = await this.activePage.screenshot({ type: 'jpeg', quality: 82 });
+          return latestFrameBuf;
+        };
+
+        const captureAfterClick = async () => {
+          try {
+            const frameBuf = await captureFrame();
+            return { frameBuf, grayBuf: computeGrayFromBuffer(frameBuf, orientation) };
+          } catch {
+            return null;
+          }
+        };
+
+        const waitForRpm = async () => {
+          while (!this.stopRequested) {
+            const now = Date.now();
+            while (apiCallTimestamps.length > 0 && now - apiCallTimestamps[0] >= 60000) {
+              apiCallTimestamps.shift();
+            }
+            this.emitSnapshot({ rpmCurrent: apiCallTimestamps.length });
+            if (now >= runEndMs) break;
+            if (apiCallTimestamps.length < maxRpm) {
+              if (maxRpm >= 4 && apiCallTimestamps.length >= Math.ceil(maxRpm * 0.75)
+                  && lastDecisionState !== 'tutorial_ring' && !isRoguelikeMode) {
+                const softWaitMs = Math.min(1400, Math.max(0, runEndMs - Date.now()));
+                if (softWaitMs >= 450) reusableFrame = null;
+                if (softWaitMs >= 250 && !this.stopRequested) await sleep(softWaitMs);
+              }
+              break;
+            }
+            const waitMs = Math.min(apiCallTimestamps[0] + 60300 - now, Math.max(100, runEndMs - now));
+            this.emitSnapshot({ currentState: `Giữ nhịp <= ${maxRpm} RPM...` });
+            if (waitMs >= 450) reusableFrame = null;
+            await sleep(waitMs);
+          }
+        };
+
         while (!this.stopRequested) {
           while (this.paused && !this.stopRequested) {
             await sleep(300);
@@ -764,24 +818,28 @@ export class KklAutoRunner extends EventEmitter {
             break;
           }
 
-          let frameBuf;
-          if (isMuMu) {
-            const cap = captureMuMuScreen(adbExec, targetDevice);
-            frameBuf = cap.pngBuffer;
-            lastCapturedBuf = frameBuf;
-            if (adbRecorder) adbRecorder.recordFallbackFrame(frameBuf);
-            if (cap.dims && (cap.dims.width !== viewport.width || cap.dims.height !== viewport.height)) {
-              viewport = cap.dims;
-              orientation = viewport.width >= viewport.height ? 'landscape' : 'portrait';
-            }
-          } else {
+          const guardedBeforeCapture = maxRpm > 0 && !!reusableFrame;
+          if (guardedBeforeCapture) {
+            await waitForRpm();
+            if (this.stopRequested || Date.now() >= runEndMs) continue;
+          }
+          if (!isMuMu) {
             const latestPages = this.context.pages().filter((p) => !p.isClosed());
             if (latestPages.length > 0 && latestPages[latestPages.length - 1] !== this.activePage) {
+              reusableFrame = null;
               this.activePage = latestPages[latestPages.length - 1];
               await this.activePage.bringToFront().catch(() => {});
             }
-            frameBuf = await this.activePage.screenshot({ type: 'jpeg', quality: 82 });
-            latestFrameBuf = frameBuf;
+          }
+          const cached = reusableFrame;
+          reusableFrame = null;
+          let frameBuf;
+          if (!isRoguelikeMode && cached && Date.now() - cached.capturedAt <= 500) {
+            frameBuf = cached.frameBuf;
+            if (isMuMu) lastCapturedBuf = frameBuf;
+            else latestFrameBuf = frameBuf;
+          } else {
+            frameBuf = await captureFrame();
           }
 
           if (step === 1 || step % 15 === 0) {
@@ -789,7 +847,9 @@ export class KklAutoRunner extends EventEmitter {
             fs.writeFileSync(path.join(shotsDir, `step_${String(step).padStart(3, '0')}.${ext}`), frameBuf);
           }
 
-          const { apiBase64, grayBuf } = prepareFrameForVision(frameBuf, tmpApiJpgPath, orientation);
+          const activeMissMarker = lastMissedClick;
+          lastMissedClick = null;
+          const { apiBase64, grayBuf, markerDrawn } = prepareFrameForVision(frameBuf, tmpApiJpgPath, orientation, activeMissMarker);
           const mae = computeGameAreaMae(prevGray, grayBuf, orientation, skipTopRows);
           prevGray = grayBuf;
 
@@ -809,6 +869,7 @@ export class KklAutoRunner extends EventEmitter {
             mae < 12.5 &&
             consecutiveSkips < maxWaitSkips
           ) {
+            reusableFrame = null;
             skippedCalls += 1;
             consecutiveSkips += 1;
             actionCounts.wait_skip += 1;
@@ -832,7 +893,7 @@ export class KklAutoRunner extends EventEmitter {
             });
             const woke = await this.smartWaitDuringCombat(
               getGrayForWakeup,
-              isLoadingWait ? 3500 : Math.max(stepIntervalMs, 2200),
+              isLoadingWait ? 4500 : Math.max(stepIntervalMs, 3500),
               grayBuf,
               runEndMs,
               orientation,
@@ -932,19 +993,8 @@ export class KklAutoRunner extends EventEmitter {
             }
           }
 
-          // RPM Guard
           if (maxRpm > 0) {
-            while (!this.stopRequested) {
-              const now = Date.now();
-              while (apiCallTimestamps.length > 0 && now - apiCallTimestamps[0] >= 60000) {
-                apiCallTimestamps.shift();
-              }
-              this.emitSnapshot({ rpmCurrent: apiCallTimestamps.length });
-              if (apiCallTimestamps.length < maxRpm || now >= runEndMs) break;
-              const waitMs = Math.min(apiCallTimestamps[0] + 60300 - now, Math.max(100, runEndMs - now));
-              this.emitSnapshot({ currentState: `Giữ nhịp <= ${maxRpm} RPM...` });
-              await sleep(waitMs);
-            }
+            if (!guardedBeforeCapture) await waitForRpm();
             if (this.stopRequested) {
               stopReason = 'Nguoi dung bam Dung';
               break;
@@ -953,6 +1003,10 @@ export class KklAutoRunner extends EventEmitter {
               stopReason = `Dat moc thoi gian ${durationSeconds}s (${(durationSeconds / 60).toFixed(1)} phut)`;
               break;
             }
+          }
+
+          if (markerDrawn) {
+            modeHint = `${modeHint} Ô khung đỏ trên ảnh là vị trí vừa bấm nhưng KHÔNG có tác dụng — hãy chọn nút hành động khác hoặc bấm X/Trở về.`.trim();
           }
 
           let decision;
@@ -1218,9 +1272,10 @@ export class KklAutoRunner extends EventEmitter {
             }
 
             if (isMuMu) {
-              for (let b = 0; b < requestedRepeats; b += 1) {
+              if (requestedRepeats > 1) {
+                await tapBurstMuMu(adbExec, targetDevice, pixelX, pixelY, requestedRepeats, 140);
+              } else {
                 tapMuMu(adbExec, targetDevice, pixelX, pixelY);
-                if (b < requestedRepeats - 1) await sleep(260);
               }
             } else {
               const countBefore = this.context.pages().length;
@@ -1253,17 +1308,26 @@ export class KklAutoRunner extends EventEmitter {
               }
             }
 
-            let checkedClickMae = false;
             if (
               grayBuf &&
               (requestedRepeats > 1 || ['upgrade', 'upgrade_red_dot', 'lobby', 'popup', 'event_claim'].includes(decision.state))
             ) {
-              checkedClickMae = true;
-              await sleep(350);
-              const afterClickGray = await getGrayForWakeup();
-              const clickMae = computeGameAreaMae(grayBuf, afterClickGray, orientation, skipTopRows);
-              if (clickMae !== null && clickMae < 2.2) {
-                clickRec.noChange = true;
+              checkedClicksTotal += 1;
+              await sleep(200);
+              let afterFrame = await captureAfterClick();
+              let clickMae = computeGameAreaMae(grayBuf, afterFrame?.grayBuf, orientation, skipTopRows);
+              if (clickMae !== null && clickMae >= 8.0 && !this.stopRequested) {
+                await sleep(220);
+                afterFrame = await captureAfterClick();
+                clickMae = computeGameAreaMae(grayBuf, afterFrame?.grayBuf, orientation, skipTopRows);
+              }
+              if (!isRoguelikeMode && afterFrame?.frameBuf) {
+                reusableFrame = { ...afterFrame, capturedAt: Date.now() };
+              }
+              clickRec.noChange = clickMae !== null && clickMae < 2.2;
+              if (clickRec.noChange) {
+                missedClicksTotal += 1;
+                lastMissedClick = { xNorm: decision.x_norm, yNorm: decision.y_norm };
               }
               if (requestedRepeats > 1 && clickMae !== null && clickMae < 3.5) {
                 cooldownSpots.push({ x: pixelX, y: pixelY, untilMs: Date.now() + 60000 });
@@ -1375,13 +1439,14 @@ export class KklAutoRunner extends EventEmitter {
           });
 
           if (decision.action === 'wait') {
-            if (isRoguelikeMode && decision.state !== 'loading') {
+            reusableFrame = null;
+            if (isRoguelikeMode && decision.state === 'combat') {
               lastActionWasWait = false;
               await sleep(250);
             } else {
               const woke = await this.smartWaitDuringCombat(
                 getGrayForWakeup,
-                decision.state === 'loading' ? 3500 : Math.max(stepIntervalMs, 2600),
+                decision.state === 'loading' ? 4500 : Math.max(stepIntervalMs, 3800),
                 grayBuf,
                 runEndMs,
                 orientation,
@@ -1391,12 +1456,14 @@ export class KklAutoRunner extends EventEmitter {
             }
           } else {
             let delayMs = Math.min(stepIntervalMs, 800);
-            if (decision.action === 'move' || (decision.action === 'drag' && decision.state === 'combat')) delayMs = 100;
+            if (decision.action === 'move' || decision.action === 'drag') delayMs = 100;
             else if (decision.state === 'combat') delayMs = isRoguelikeMode ? 120 : 400;
-            else if (decision.state === 'upgrade_red_dot' || decision.state === 'upgrade') delayMs = 220;
-            else if (decision.state === 'tutorial_ring' || decision.state === 'quest_bar' || decision.state === 'dialogue') delayMs = 420;
+            else if (decision.state === 'upgrade_red_dot') delayMs = 150;
+            else if (['tutorial_ring', 'popup', 'dialogue'].includes(decision.state)) delayMs = 200;
+            else if (decision.state === 'upgrade') delayMs = 220;
+            else if (decision.state === 'quest_bar') delayMs = 320;
             else if (['side_quest', 'quest_blocked', 'red_dot_done', 'event_claim', 'scout_shop'].includes(decision.state)) delayMs = 550;
-            if (delayMs > 0) await sleep(delayMs);
+            if (!reusableFrame && delayMs > 0) await sleep(delayMs);
           }
         }
       }
@@ -1488,6 +1555,9 @@ export class KklAutoRunner extends EventEmitter {
         `- **Thời gian chạy**: ${totalElapsed}s / Mục tiêu ${durationSeconds}s (${(durationSeconds / 60).toFixed(1)}p) · Max RPM: ${maxRpm > 0 ? maxRpm : 'Không giới hạn'}`,
         `- **Tăng trưởng Level**: ${startLevel !== null ? `Lv.${startLevel} → Lv.${finalLevel ?? startLevel} (${deltaLevel >= 0 ? '+' : ''}${deltaLevel ?? 0})` : maxLevelSeen ? `Cao nhất Lv.${maxLevelSeen}` : 'Chưa đọc được'}`,
         `- **Tăng trưởng Lực chiến**: ${startPower !== null ? `${startPower.toLocaleString()} → ${(finalPower ?? startPower).toLocaleString()} (${deltaPower >= 0 ? '+' : ''}${(deltaPower ?? 0).toLocaleString()})` : 'Chưa đọc được'}`,
+        ...(checkedClicksTotal > 0 ? [
+          `- Độ chính xác click (không bị trơ): ${checkedClicksTotal - missedClicksTotal}/${checkedClicksTotal} (${Math.round(100 * (checkedClicksTotal - missedClicksTotal) / checkedClicksTotal)}%)`,
+        ] : []),
         `- **Phân bổ hành động**: Nhiệm vụ=${actionCounts.quest_bar} | Nâng cấp=${actionCounts.upgrade} | Phó bản=${actionCounts.side_quest} | Event=${actionCounts.event_claim} | Thoại=${actionCounts.dialogue} | Hướng dẫn=${actionCounts.tutorial_ring} | Đóng popup=${actionCounts.popup_close} | Skip FrameDiff=${actionCounts.wait_skip}`,
         `- **Lý do dừng**: ${stopReason}`,
         `- **Tổng số bước**: ${fullLogs.length} (Gọi API: ${apiCalls} | Bỏ qua nhờ Frame-Diff: ${skippedCalls})`,

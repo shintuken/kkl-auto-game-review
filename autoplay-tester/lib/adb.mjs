@@ -103,6 +103,26 @@ export function tapMuMu(adbPath, deviceId, x, y) {
   execFileSync(adbPath, args, { timeout: 5000, stdio: 'ignore' });
 }
 
+export async function tapBurstMuMu(adbPath, deviceId, x, y, count = 1, intervalMs = 140) {
+  if (count <= 1) return tapMuMu(adbPath, deviceId, x, y);
+  const safeCount = Math.max(1, Math.min(10, Math.round(count)));
+  const safeIntervalMs = Math.max(80, Math.min(500, Math.round(intervalMs)));
+  const sec = (safeIntervalMs / 1000).toFixed(2);
+  const tap = `input tap ${Math.round(x)} ${Math.round(y)} && echo tapped`;
+  const command = Array(safeCount).fill(tap).join(` && sleep ${sec} && `);
+  const args = deviceId ? ['-s', deviceId, 'shell', command] : ['shell', command];
+  try {
+    runAdb(adbPath, args, Math.max(6000, safeCount * (safeIntervalMs + 350) + 3000));
+  } catch (error) {
+    // Resume after taps acknowledged before the shell failed.
+    const completed = String(error.stdout || '').split(/\r?\n/).filter((line) => line === 'tapped').length;
+    for (let i = completed; i < safeCount; i += 1) {
+      if (i > 0) await new Promise((resolve) => setTimeout(resolve, safeIntervalMs));
+      tapMuMu(adbPath, deviceId, x, y);
+    }
+  }
+}
+
 export function swipeMuMu(adbPath, deviceId, x1, y1, x2, y2, durationMs = 320) {
   const dur = Math.max(80, Math.round(durationMs));
   const args = deviceId

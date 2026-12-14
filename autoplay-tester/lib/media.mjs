@@ -55,12 +55,18 @@ function hasFullFfmpeg() {
   return cachedHasFullFfmpeg;
 }
 
-function runWindowsResizeAndGray(imgBuffer, tmpApiJpgPath, vSize, gSize) {
+function runWindowsResizeAndGray(imgBuffer, tmpApiJpgPath, vSize, gSize, point = null) {
   const tmpIn = `${tmpApiJpgPath || path.join(os.tmpdir(), `kkl_in_${process.pid}.img`)}.src`;
   fs.writeFileSync(tmpIn, imgBuffer);
   try {
+    const drawMarker = point ? [
+      '$pen=New-Object System.Drawing.Pen([System.Drawing.Color]::Red,3);',
+      `$g1.DrawRectangle($pen,${point.x - 14},${point.y - 14},28,28);`,
+      `$g1.DrawLine($pen,${point.x - 3},${point.y},${point.x + 3},${point.y});`,
+      `$g1.DrawLine($pen,${point.x},${point.y - 3},${point.x},${point.y + 3});$pen.Dispose();`,
+    ].join('') : '';
     const outPart = tmpApiJpgPath
-      ? `$b1=New-Object System.Drawing.Bitmap(${vSize.width},${vSize.height});$g1=[System.Drawing.Graphics]::FromImage($b1);$g1.InterpolationMode=[System.Drawing.Drawing2D.InterpolationMode]::Bilinear;$g1.DrawImage($img,0,0,${vSize.width},${vSize.height});$enc=[System.Drawing.Imaging.ImageCodecInfo]::GetImageEncoders()|Where-Object{$_.MimeType -eq 'image/jpeg'};$ep=New-Object System.Drawing.Imaging.EncoderParameters(1);$ep.Param[0]=New-Object System.Drawing.Imaging.EncoderParameter([System.Drawing.Imaging.Encoder]::Quality,[long]75);$b1.Save('${tmpApiJpgPath.replace(/'/g, "''")}',$enc,$ep);$g1.Dispose();$b1.Dispose();`
+      ? `$b1=New-Object System.Drawing.Bitmap(${vSize.width},${vSize.height});$g1=[System.Drawing.Graphics]::FromImage($b1);$g1.InterpolationMode=[System.Drawing.Drawing2D.InterpolationMode]::Bilinear;$g1.DrawImage($img,0,0,${vSize.width},${vSize.height});${drawMarker}$enc=[System.Drawing.Imaging.ImageCodecInfo]::GetImageEncoders()|Where-Object{$_.MimeType -eq 'image/jpeg'};$ep=New-Object System.Drawing.Imaging.EncoderParameters(1);$ep.Param[0]=New-Object System.Drawing.Imaging.EncoderParameter([System.Drawing.Imaging.Encoder]::Quality,[long]75);$b1.Save('${tmpApiJpgPath.replace(/'/g, "''")}',$enc,$ep);$g1.Dispose();$b1.Dispose();`
       : '';
     const ps = [
       'Add-Type -AssemblyName System.Drawing;',
@@ -93,51 +99,61 @@ function detectImageCodec(buf) {
   return 'mjpeg';
 }
 
-export function prepareFrameForVision(imgBuffer, tmpApiJpgPath, orientation = 'portrait') {
+export function prepareFrameForVision(imgBuffer, tmpApiJpgPath, orientation = 'portrait', marker = null) {
   const vSize = getVisionSize(orientation);
   const gSize = getGraySize(orientation);
   const inCodec = detectImageCodec(imgBuffer);
+  const validNorm = (n) => Number.isFinite(n) && n >= 0 && n <= 1000;
+  const point = marker && validNorm(marker.xNorm) && validNorm(marker.yNorm) ? {
+    x: Math.min(vSize.width - 1, Math.round(marker.xNorm * vSize.width / 1000)),
+    y: Math.min(vSize.height - 1, Math.round(marker.yNorm * vSize.height / 1000)),
+  } : null;
   if (hasFullFfmpeg()) {
-    try {
-      const grayBuf = execFileSync(
-        findFfmpeg(),
-        [
-          '-y',
-          '-loglevel',
-          'error',
-          '-f',
-          'image2pipe',
-          '-vcodec',
-          inCodec,
-          '-i',
-          'pipe:0',
-          '-filter_complex',
-          `[0:v]split=2[a][b];[a]scale=${vSize.width}:${vSize.height}[out1];[b]scale=${gSize.width}:${gSize.height},format=gray[out2]`,
-          '-map',
-          '[out1]',
-          '-q:v',
-          '5',
-          tmpApiJpgPath,
-          '-map',
-          '[out2]',
-          '-f',
-          'rawvideo',
-          'pipe:1',
-        ],
-        { input: imgBuffer }
-      );
-      const resizedBuf = fs.readFileSync(tmpApiJpgPath);
-      return { apiBase64: resizedBuf.toString('base64'), grayBuf };
-    } catch {}
+    for (const draw of point ? [true, false] : [false]) {
+      const overlay = draw
+        ? `,drawbox=x=${point.x - 14}:y=${point.y - 14}:w=28:h=28:c=red:t=3,drawbox=x=${point.x - 3}:y=${point.y - 3}:w=6:h=6:c=red:t=fill`
+        : '';
+      try {
+        const grayBuf = execFileSync(
+          findFfmpeg(),
+          [
+            '-y',
+            '-loglevel',
+            'error',
+            '-f',
+            'image2pipe',
+            '-vcodec',
+            inCodec,
+            '-i',
+            'pipe:0',
+            '-filter_complex',
+            `[0:v]split=2[a][b];[a]scale=${vSize.width}:${vSize.height}${overlay}[out1];[b]scale=${gSize.width}:${gSize.height},format=gray[out2]`,
+            '-map',
+            '[out1]',
+            '-q:v',
+            '5',
+            tmpApiJpgPath,
+            '-map',
+            '[out2]',
+            '-f',
+            'rawvideo',
+            'pipe:1',
+          ],
+          { input: imgBuffer }
+        );
+        const resizedBuf = fs.readFileSync(tmpApiJpgPath);
+        return { apiBase64: resizedBuf.toString('base64'), grayBuf, markerDrawn: draw };
+      } catch {}
+    }
   }
   if (process.platform === 'win32') {
     try {
-      const grayBuf = runWindowsResizeAndGray(imgBuffer, tmpApiJpgPath, vSize, gSize);
+      const grayBuf = runWindowsResizeAndGray(imgBuffer, tmpApiJpgPath, vSize, gSize, point);
       const resizedBuf = fs.readFileSync(tmpApiJpgPath);
-      return { apiBase64: resizedBuf.toString('base64'), grayBuf };
+      return { apiBase64: resizedBuf.toString('base64'), grayBuf, markerDrawn: !!point };
     } catch {}
   }
-  return { apiBase64: imgBuffer.toString('base64'), grayBuf: null };
+  return { apiBase64: imgBuffer.toString('base64'), grayBuf: null, markerDrawn: false };
 }
 
 export function computeGrayFromBuffer(imgBuffer, orientation = 'portrait') {
