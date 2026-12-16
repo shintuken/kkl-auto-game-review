@@ -1,4 +1,4 @@
-import { getViewport } from './config.mjs';
+import { GENRE_PRESETS, getViewport } from './config.mjs';
 
 export function safeParseJson(rawText) {
   let text = String(rawText || '').trim();
@@ -236,10 +236,12 @@ export function buildDynamicPromptParts({
   orientation = 'portrait',
   viewport: customViewport = null,
   language = 'vi',
+  genre = 'auto',
   allowDrag = false,
   aiNotes = '',
   learnedNotes = '',
   researchNotes = '',
+  deadZonesHint = '',
   sessionGoal = 'both',
   modules,
   elapsedSec,
@@ -258,7 +260,9 @@ export function buildDynamicPromptParts({
   const eventEnabled = isEnabled('claim_events');
   const shopEnabled = isEnabled('scout_shop');
 
+  const preset = GENRE_PRESETS[genre];
   const isRoguelikeMode =
+    preset?.realtimeAction === true ||
     Boolean(allowDrag) ||
     /roguelike|joystick|né\s*(chiêu|skill|đạn)|lên\s*xuống\s*qua\s*lại|di\s*chuyển|wasd|mũi\s*tên/i.test(
       aiNotes || ''
@@ -346,8 +350,8 @@ export function buildDynamicPromptParts({
     : '';
 
   const systemPrompt = `AI QA chơi "${gameName || 'Game'}" (${isMuMu ? 'MuMu' : 'Web'}, ${orientation === 'landscape' ? '16:9' : '9:16'}, ${viewport.width}x${viewport.height}). ${regionHint} ${langHint}
-${goalLine}
-${dragHint ? `${dragHint}\n` : ''}${customNoteBlock}${researchBlock}${learnedBlock}
+${goalLine}${genre !== 'auto' && preset?.promptHint ? `\nTHỂ LOẠI (${preset.label}): ${preset.promptHint}` : ''}
+${dragHint ? `${dragHint}\n` : ''}${customNoteBlock}${researchBlock}${learnedBlock}${deadZonesHint.trim() ? `\n${deadZonesHint.trim()}` : ''}
 LỚP NỀN (CAO NHẤT):
 - Tải game/%: state="loading", action="wait".
 ${entryLine}
@@ -734,10 +738,12 @@ export async function askGeminiNextAction({
   orientation,
   viewport,
   language,
+  genre = 'auto',
   allowDrag,
   aiNotes,
   learnedNotes = '',
   researchNotes = '',
+  deadZonesHint = '',
   sessionGoal = 'both',
   base64Jpg,
   modules,
@@ -752,10 +758,12 @@ export async function askGeminiNextAction({
     orientation,
     viewport,
     language,
+    genre,
     allowDrag,
     aiNotes,
     learnedNotes,
     researchNotes,
+    deadZonesHint,
     sessionGoal,
     modules,
     elapsedSec,
@@ -835,6 +843,7 @@ export async function analyzeRunForFeedback({
   stopReason = '',
   totalElapsedSec = 0,
   maxLevelSeen = 0,
+  historyComparison = '',
   growthMetrics = {},
   uncertainItems = [],
   humanInterventions = [],
@@ -931,6 +940,9 @@ ${uncertainText}
 - Thao tac tay nguoi dung can thiep:
 ${interventionsText}
 
+${historyComparison ? `SO SÁNH CÁC PHIÊN TRƯỚC (CHỐNG HỌC NGƯỢC):
+${historyComparison}
+Nếu lên cấp/lực chiến chậm hơn hoặc bấm trượt/kẹt nhiều hơn, hãy đối chiếu nhật ký và loại bỏ các quy tắc AI thử nghiệm gây phản tác dụng khỏi refined_learned_rules. Viết trend_note bằng một câu ngắn tiếng Việt về xu hướng.` : ''}
 Nhat ky thao tac:
 ${sampleLines.join('\n')}
 
@@ -943,7 +955,7 @@ NHIEM VU:
 6. "questions_for_user": Toi da 3 cau hoi cu the cho QA ve cac cho ket/thao tac tay (neu muot thi de []).
 
 Tra ve JSON chuan:
-{"goal_status":"achieved|partial|stalled","growth_diagnosis":"...","summary":"...","auto_learned":["..."],"refined_learned_rules":["..."],"questions_for_user":[{"id":"q1","context":"Step/tinh huong","question":"Cau hoi?"}]}`;
+{"trend_note":"","goal_status":"achieved|partial|stalled","growth_diagnosis":"...","summary":"...","auto_learned":["..."],"refined_learned_rules":["..."],"questions_for_user":[{"id":"q1","context":"Step/tinh huong","question":"Cau hoi?"}]}`;
 
   const res = await callVisionJson({
     apiKey,
@@ -955,6 +967,7 @@ Tra ve JSON chuan:
   const d = res.decision || {};
   const validStatus = ['achieved', 'partial', 'stalled'].includes(d.goal_status) ? d.goal_status : 'partial';
   return {
+    trend_note: historyComparison && typeof d.trend_note === 'string' ? d.trend_note.trim() : '',
     goal_status: validStatus,
     growth_diagnosis: String(d.growth_diagnosis || '').trim(),
     summary: String(d.summary || '').trim(),

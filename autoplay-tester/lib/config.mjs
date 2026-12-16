@@ -55,6 +55,45 @@ export const DEFAULT_GAMES = [
   },
 ];
 
+export const GENRE_PRESETS = {
+  auto: {
+    id: 'auto',
+    label: 'Tự nhận diện',
+    promptHint: 'Nhận diện thể loại qua giao diện. ' +
+      'Điều chỉnh hành động theo tình huống trên màn hình.',
+    realtimeAction: false,
+  },
+  mmo_idle: {
+    id: 'mmo_idle',
+    label: 'MMO / Idle / AFK',
+    promptHint: 'Bám thanh Chính tuyến, bật tự đánh quái và nhận thưởng AFK. ' +
+      'Quét chấm đỏ ở Trang bị, Tọa kỵ, Cánh và Kỹ năng để tăng Lực chiến.',
+    realtimeAction: false,
+  },
+  roguelike_action: {
+    id: 'roguelike_action',
+    label: 'Roguelike / Hành động / Joystick',
+    promptHint: 'Luôn di chuyển né chiêu và đạn trong combat. ' +
+      'Chọn thẻ kỹ năng khi lên cấp và qua cổng EXIT khi đã sạch quái.',
+    realtimeAction: true,
+  },
+  card_turnbased: {
+    id: 'card_turnbased',
+    label: 'Thẻ tướng / Gacha / Theo lượt',
+    promptHint: 'Ưu tiên chiêu mộ tướng và xếp đội hình mạnh nhất. ' +
+      'Dồn tài nguyên cho chủ lực SSR+, mở rương, quay thưởng và vượt ải theo lượt.',
+    realtimeAction: false,
+  },
+  slg_strategy: {
+    id: 'slg_strategy',
+    label: 'SLG / Xây thành / Chiến thuật',
+    promptHint: 'Bám nhiệm vụ chương (Chapter Quest), nâng Nhà chính và công trình. ' +
+      'Huấn luyện quân, thu hoạch tài nguyên và tránh mở gói nạp.',
+    realtimeAction: false,
+  },
+};
+export const VALID_GENRES = Object.keys(GENRE_PRESETS);
+
 export function normalizeGame(g) {
   return {
     id: g.id || `game-${Date.now()}`,
@@ -66,6 +105,7 @@ export function normalizeGame(g) {
     packageName: String(g.packageName || '').trim(),
     orientation: g.orientation === 'landscape' ? 'landscape' : 'portrait',
     language: ['vi', 'zh', 'en'].includes(g.language) ? g.language : 'vi',
+    genre: VALID_GENRES.includes(g.genre) ? g.genre : 'auto',
     allowDrag: Boolean(g.allowDrag),
     aiNotes: String(g.aiNotes || '').trim(),
     learnedNotes: String(g.learnedNotes || '').trim(),

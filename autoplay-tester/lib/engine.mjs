@@ -1,9 +1,11 @@
+import { getGameRunFolderSlug, loadGameHistory, loadGameMemory, formatDeadZonesForPrompt,
+  summarizeHistoryForPrompt, appendGameHistory, recordPersistentDeadZones } from './memory.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFile } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import { chromium } from 'playwright-core';
-import { PROFILE_DIR, RUNS_DIR, appendLearnedNotes, getViewport, refineLearnedNotes } from './config.mjs';
+import { GENRE_PRESETS, PROFILE_DIR, RUNS_DIR, appendLearnedNotes, getViewport, refineLearnedNotes } from './config.mjs';
 import {
   AdbVideoRecorder,
   captureMuMuScreen,
@@ -36,16 +38,6 @@ import {
 
 function sleep(ms) {
   return new Promise((r) => setTimeout(r, ms));
-}
-
-function getGameRunFolderSlug(gameId, gameName) {
-  const raw = String(gameId || gameName || 'custom-game')
-    .toLowerCase()
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '')
-    .replace(/[^a-z0-9_-]+/g, '-')
-    .replace(/^-+|-+$/g, '');
-  return raw || 'custom-game';
 }
 
 const MOVE_DIR_MAP = {
@@ -301,6 +293,7 @@ export class KklAutoRunner extends EventEmitter {
       packageName = '',
       orientation: initialOrientation = 'portrait',
       language = 'vi',
+      genre = 'auto',
       allowDrag = false,
       aiNotes = '',
       learnedNotes = '',
@@ -325,6 +318,18 @@ export class KklAutoRunner extends EventEmitter {
 
     const runId = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
     const gameSlug = getGameRunFolderSlug(gameId, gameName);
+    const priorHistory = loadGameHistory(gameSlug);
+    const gameMemory = loadGameMemory(gameSlug);
+    const deadZonesHint = formatDeadZonesForPrompt(gameMemory.deadZones);
+    let loopWarningCount = 0;
+    const sessionDeadZoneCandidates = [];
+    function rememberSpot({ x, y }, kind, label) {
+      sessionDeadZoneCandidates.push({
+        xNorm: Math.round(x / viewport.width * 1000),
+        yNorm: Math.round(y / viewport.height * 1000),
+        kind, label,
+      });
+    }
     const runDir = path.join(RUNS_DIR, gameSlug, runId);
     const shotsDir = path.join(runDir, 'screenshots');
     const interventionsDir = path.join(runDir, 'interventions');
@@ -446,6 +451,7 @@ export class KklAutoRunner extends EventEmitter {
     ].join(' | ');
     let disabledModuleGuardHint = '';
     const isRoguelikeMode =
+      GENRE_PRESETS[genre]?.realtimeAction === true ||
       Boolean(allowDrag) ||
       /roguelike|joystick|né\s*(chiêu|skill|đạn)|lên\s*xuống\s*qua\s*lại|di\s*chuyển|wasd|mũi\s*tên/i.test(
         aiNotes || ''
@@ -802,6 +808,8 @@ export class KklAutoRunner extends EventEmitter {
           }
         };
 
+        const promptViewport = { ...viewport };
+        const promptOrientation = orientation;
         while (!this.stopRequested) {
           while (this.paused && !this.stopRequested) {
             await sleep(300);
@@ -928,6 +936,9 @@ export class KklAutoRunner extends EventEmitter {
               tail2[1].noChange &&
               tail2[0].state !== 'quest_bar';
             if (sameDeadSpot2) {
+              if (!['quest_bar', 'tutorial_ring', 'combat'].includes(tail2[0].state)) {
+                rememberSpot(tail2[0], 'dead_spot', 'nút chết');
+              }
               loopWarning = true;
               cooldownSpots.push({ x: tail2[0].x, y: tail2[0].y, untilMs: Date.now() + 60000 });
               modeHint = `CẢNH BÁO TAB/NÚT CHẾT: Bạn vừa bấm (${tail2[0].x}, ${tail2[0].y}) 2 lần liên tiếp nhưng màn hình ĐỨNG IM (đây có thể là tiêu đề Tab đang mở sẵn có dấu ! hoặc nút thiếu nguyên liệu). CẤM BẤM LẠI! Hãy tìm nút hành động thật ở phía dưới bảng (VD: Tăng Cấp, Tăng Cấp Nhanh, Cường Hóa, icon mũi tên xanh ↑ còn >0) hoặc bấm nút X/Trở về thoát ra!`;
@@ -953,6 +964,7 @@ export class KklAutoRunner extends EventEmitter {
               modeHint = `NGOẠI LỆ KẸT >= 3 LẦN: Bạn vừa bấm (${tail3[0].x}, ${tail3[0].y}) 3 lần liên tiếp không qua bước. KHÔNG BẤM NỮA -> BẤM ĐÚNG TỌA ĐỘ NÚT X / TRỞ VỀ ĐÓNG NGAY!`;
             }
           }
+          if (loopWarning) loopWarningCount += 1;
           if (!loopWarning && upgradeEnabled && Date.now() < redDotSweepUntilMs) {
             modeHint =
               'CHẾ ĐỘ QUÉT CHẤM ĐỎ ĐANG BẬT (vẫn THUA NPC hướng dẫn nếu có vòng vàng!): mở icon CHẤM ĐỎ nâng cấp tới hết chấm đỏ, thoát ra tìm icon chấm đỏ khác.';
@@ -1018,9 +1030,11 @@ export class KklAutoRunner extends EventEmitter {
               modelRef,
               gameName: gameName || 'Game',
               platform,
-              orientation,
-              viewport,
+              orientation: promptOrientation,
+              viewport: promptViewport,
+              deadZonesHint,
               language,
+              genre,
               allowDrag,
               aiNotes,
               learnedNotes,
@@ -1260,6 +1274,7 @@ export class KklAutoRunner extends EventEmitter {
             if (isExitOrDismissReason && lastOpenedFeatureSpot) {
               const isPaywallShop =
                 /shop nạp|cửa hàng nạp|màn hình nạp|bảng nạp|nạp tiền|thương thành/i.test(reasonTextFull);
+              if (isPaywallShop) rememberSpot(lastOpenedFeatureSpot, 'paywall', 'bẫy nạp');
               cooldownSpots.push({
                 x: lastOpenedFeatureSpot.x,
                 y: lastOpenedFeatureSpot.y,
@@ -1519,6 +1534,15 @@ export class KklAutoRunner extends EventEmitter {
       const deltaLevel = startLevel !== null && finalLevel !== null ? finalLevel - startLevel : null;
       const finalPower = endPower ?? (maxPowerSeen > 0 ? maxPowerSeen : null);
       const deltaPower = startPower !== null && finalPower !== null ? finalPower - startPower : null;
+      const mins = Math.max(0.1, Number(totalElapsed) / 60);
+      const currentMetrics = {
+        durationSec: Number(totalElapsed), deltaLevel, deltaPower,
+        levelPerMin: deltaLevel != null ? Number((deltaLevel / mins).toFixed(2)) : null,
+        powerPerMin: deltaPower != null ? Math.round(deltaPower / mins) : null,
+        clickAccuracyPct: checkedClicksTotal > 0 ? Math.round(100 * (checkedClicksTotal - missedClicksTotal) / checkedClicksTotal) : null,
+        loopWarnings: loopWarningCount,
+      };
+      const historyComparison = summarizeHistoryForPrompt(priorHistory, currentMetrics);
       const growthMetrics = {
         sessionGoal: normalizedGoal,
         targetLevel: parsedTargetLevel,
@@ -1548,6 +1572,7 @@ export class KklAutoRunner extends EventEmitter {
       const summaryMd = [
         `# KKL Auto - Kết Quả Test Gameplay`,
         `- **Game**: ${gameName || 'Game'} (${isMuMu ? `MuMu ADB: ${targetDevice || adbDevice || 'auto'}` : gameUrl})`,
+        `- **Thể loại**: ${GENRE_PRESETS[genre]?.label || GENRE_PRESETS.auto.label}`,
         `- **Khung hình & Ngôn ngữ**: ${orientation === 'landscape' ? 'Ngang 16:9' : 'Dọc 9:16'} (${viewport.width}x${viewport.height}) · ${language}`,
         `- **Mục tiêu phiên**: ${goalDisplay}`,
         `- **Thứ tự ưu tiên**: ${prioritySummary}`,
@@ -1596,6 +1621,7 @@ export class KklAutoRunner extends EventEmitter {
             aiNotes,
             learnedNotes,
             stopReason,
+            historyComparison,
             totalElapsedSec: totalElapsed,
             maxLevelSeen,
             growthMetrics,
@@ -1617,6 +1643,7 @@ export class KklAutoRunner extends EventEmitter {
             gameId,
             gameName: gameName || 'Game',
             sessionGoal: normalizedGoal,
+            trend_note: fb.trend_note,
             goal_status: fb.goal_status || 'unknown',
             growth_diagnosis: fb.growth_diagnosis || '',
             growthMetrics,
@@ -1691,6 +1718,16 @@ export class KklAutoRunner extends EventEmitter {
           fs.writeFileSync(path.join(runDir, 'feedback.json'), JSON.stringify(postRunFeedback, null, 2), 'utf8');
         }
       }
+
+      if (fullLogs.length >= 3) {
+        appendGameHistory(gameSlug, {
+          ts: new Date().toISOString(), runId, goal: normalizedGoal,
+          goalStatus: postRunFeedback?.goal_status || 'partial', ...currentMetrics,
+        });
+      }
+      if (sessionDeadZoneCandidates.length) recordPersistentDeadZones(gameSlug, sessionDeadZoneCandidates);
+      const trend = postRunFeedback?.trend_note || historyComparison;
+      if (trend) fs.appendFileSync(reportPath, `\n- **So sánh phiên trước**: ${trend.replace(/\s+/g, ' ')}\n`, 'utf8');
 
       if (this.status !== 'error') this.status = 'completed';
       this.emitSnapshot({

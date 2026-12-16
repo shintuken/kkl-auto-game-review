@@ -182,11 +182,14 @@ function updateProfileSummary() {
   const platLabel = g.platform === 'mumu' ? 'MuMu ADB' : 'Web H5';
   const orientLabel = g.orientation === 'landscape' ? 'Ngang 16:9 (AI 768×432)' : 'Dọc 9:16 (AI 504×768)';
   const langLabel = g.language === 'zh' ? 'Tiếng Trung' : g.language === 'en' ? 'Tiếng Anh' : 'Tiếng Việt';
+  const genreLabel = g.genre && g.genre !== 'auto'
+    ? Array.from(el('newGameGenre').options).find((option) => option.value === g.genre)?.label
+    : '';
   const dragLabel = g.allowDrag ? ' · Có kéo thả' : '';
   const pkgLabel = g.platform === 'mumu' && g.packageName ? ` · App: ${g.packageName}` : '';
   const resLabel = g.researchNotes ? ' · 🌐 Đã Research' : '';
   const noteText = g.aiNotes ? ` | Note: ${g.aiNotes}` : ' | Chưa có Note riêng';
-  box.textContent = `${platLabel} · ${orientLabel} · ${langLabel}${dragLabel}${pkgLabel}${resLabel}${noteText}`;
+  box.textContent = `${platLabel} · ${orientLabel} · ${langLabel}${genreLabel ? ` · ${genreLabel}` : ''}${dragLabel}${pkgLabel}${resLabel}${noteText}`;
   if (!lastState || !['running', 'paused', 'waiting_login'].includes(lastState.status)) {
     applyPreviewOrientation(g.orientation);
   }
@@ -407,6 +410,7 @@ function openGameEditor(gameToEdit) {
   el('newGamePackage').value = gameToEdit?.packageName || '';
   el('newGameOrientation').value = gameToEdit?.orientation || 'portrait';
   el('newGameLang').value = gameToEdit?.language || 'vi';
+  el('newGameGenre').value = gameToEdit?.genre || 'auto';
   el('newGameAllowDrag').checked = Boolean(gameToEdit?.allowDrag);
   el('newGameNotes').value = gameToEdit?.aiNotes || '';
   if (el('newGameResearchNotes')) el('newGameResearchNotes').value = gameToEdit?.researchNotes || '';
@@ -791,6 +795,7 @@ el('btnSaveNewGame').addEventListener('click', async () => {
     packageName: el('newGamePackage').value.trim(),
     orientation: el('newGameOrientation').value,
     language: el('newGameLang').value,
+    genre: el('newGameGenre').value,
     allowDrag: el('newGameAllowDrag').checked,
     aiNotes: el('newGameNotes').value.trim(),
     researchNotes: el('newGameResearchNotes')?.value.trim(),
@@ -937,6 +942,7 @@ el('btnStart').addEventListener('click', async () => {
     packageName: matched?.packageName || '',
     orientation: matched?.orientation || 'portrait',
     language: matched?.language || 'vi',
+    genre: matched?.genre || 'auto',
     allowDrag: Boolean(matched?.allowDrag),
     aiNotes: matched?.aiNotes || '',
     learnedNotes: matched?.learnedNotes || '',

@@ -4,6 +4,7 @@ import path from 'node:path';
 import { execFile } from 'node:child_process';
 import { DEFAULT_MODULES, ROOT_DIR, appendLearnedNotes, getEnvConfig, loadGames, normalizeGame, saveGames } from './lib/config.mjs';
 import { connectMuMuAndListDevices, findAdbExecutable, findScrcpyExecutable, listInstalledPackages } from './lib/adb.mjs';
+import { clearGameMemory, getGameRunFolderSlug } from './lib/memory.mjs';
 import { KklAutoRunner } from './lib/engine.mjs';
 import { researchGameOnline } from './lib/vision.mjs';
 
@@ -111,6 +112,17 @@ const server = http.createServer(async (req, res) => {
     });
   }
 
+  if (req.method === 'POST' && pathname === '/api/games/memory/clear') {
+    try {
+      const { gameId, gameName } = await readJsonBody(req);
+      if (!gameId && !gameName) return sendJson(res, 400, { error: 'Thiếu gameId hoặc gameName.' });
+      clearGameMemory(getGameRunFolderSlug(gameId, gameName));
+      return sendJson(res, 200, { ok: true });
+    } catch (err) {
+      return sendJson(res, err instanceof SyntaxError ? 400 : 500, { error: err.message });
+    }
+  }
+
   if (req.method === 'POST' && pathname === '/api/games') {
     try {
       const body = await readJsonBody(req);
@@ -143,6 +155,7 @@ const server = http.createServer(async (req, res) => {
         packageName: body.packageName,
         orientation: body.orientation,
         language: body.language,
+        genre: body.genre ?? existing?.genre,
         allowDrag: body.allowDrag,
         aiNotes: body.aiNotes,
         learnedNotes: body.learnedNotes !== undefined ? body.learnedNotes : existing?.learnedNotes || '',
@@ -260,6 +273,7 @@ const server = http.createServer(async (req, res) => {
         packageName: String(body.packageName || '').trim(),
         orientation: body.orientation === 'landscape' ? 'landscape' : 'portrait',
         language: ['vi', 'zh', 'en'].includes(body.language) ? body.language : 'vi',
+        genre: body.genre || matchedGame?.genre || 'auto',
         allowDrag: Boolean(body.allowDrag),
         aiNotes: String(body.aiNotes || '').trim(),
         learnedNotes: matchedGame?.learnedNotes ?? String(body.learnedNotes || '').trim(),
